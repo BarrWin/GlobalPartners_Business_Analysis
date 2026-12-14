@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Schedules a one-time pause of the demo (run in AWS CloudShell):
-#   stops the RDS instance and the daily Glue schedule at the given Eastern time.
+#   stops the RDS instance, the Power BI Windows instance (if any) and the daily Glue
+#   schedule at the given Eastern time.
 #   bash scripts/schedule_pause.sh 2026-12-16T23:30:00
 # The VPN connection and VPC endpoints keep billing; teardown_demo.sh removes them.
 # AWS restarts a stopped RDS instance after 7 days; run resume_demo.sh or teardown_demo.sh before then.
@@ -20,6 +21,12 @@ if ! aws iam get-role --role-name "$ROLE" >/dev/null 2>&1; then
       {"Effect":"Allow","Action":"glue:StopTrigger","Resource":"arn:aws:glue:'"$AWS_DEFAULT_REGION:$ACCOUNT"':trigger/globalpartners-1-schedule"}]}'
   sleep 10   # let IAM propagate
 fi
+aws iam put-role-policy --role-name "$ROLE" --policy-name pause-powerbi-vm --policy-document '{
+  "Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:StopInstances",
+  "Resource":"arn:aws:ec2:'"$AWS_DEFAULT_REGION:$ACCOUNT"':instance/*",
+  "Condition":{"StringEquals":{"aws:ResourceTag/Name":"globalpartners-powerbi-gateway"}}}]}'
+VM=$(aws ec2 describe-instances --filters Name=tag:Name,Values=globalpartners-powerbi-gateway \
+  Name=instance-state-name,Values=pending,running --query 'Reservations[].Instances[].InstanceId' --output text)
 ROLE_ARN="arn:aws:iam::${ACCOUNT}:role/${ROLE}"
 
 schedule() {  # name target-arn input-json
@@ -32,4 +39,5 @@ schedule() {  # name target-arn input-json
 }
 schedule globalpartners-pause-glue arn:aws:scheduler:::aws-sdk:glue:stopTrigger '{"Name":"globalpartners-1-schedule"}'
 schedule globalpartners-pause-rds  arn:aws:scheduler:::aws-sdk:rds:stopDBInstance '{"DbInstanceIdentifier":"globalpartners-source"}'
+[ -n "$VM" ] && schedule globalpartners-pause-powerbi-vm arn:aws:scheduler:::aws-sdk:ec2:stopInstances "{\"InstanceIds\":[\"$VM\"]}"
 aws scheduler list-schedules --name-prefix globalpartners-pause --query 'Schedules[].[Name,State]' --output text
