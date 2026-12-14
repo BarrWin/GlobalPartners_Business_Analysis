@@ -314,9 +314,11 @@ Resources:
         Name: !Sub ${ProjectName}-rds-sqlserver
         ConnectionType: JDBC
         ConnectionProperties:
-          JDBC_CONNECTION_URL: !Sub "jdbc:sqlserver://${SourceDb.Endpoint.Address}:1433;databaseName=GlobalPartnersDB;encrypt=true;trustServerCertificate=true"
+          # Glue accepts only host, port and databaseName in the URL. Traffic stays inside the VPC;
+          # set JDBC_ENFORCE_SSL to "true" with the RDS CA bundle (CUSTOM_JDBC_CERT) to require TLS.
+          JDBC_CONNECTION_URL: !Sub "jdbc:sqlserver://${SourceDb.Endpoint.Address}:1433;databaseName=GlobalPartnersDB"
           SECRET_ID: !Ref RdsSecret
-          JDBC_ENFORCE_SSL: "false"   # TLS is on through encrypt=true in the URL
+          JDBC_ENFORCE_SSL: "false"
         PhysicalConnectionRequirements:
           SubnetId: !Ref GlueSubnetId
           AvailabilityZone: !Ref GlueSubnetAz
