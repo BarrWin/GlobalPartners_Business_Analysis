@@ -62,7 +62,7 @@ Parameters:
     AllowedValues: ["true", "false"]
   PowerBiInstanceType:
     Type: String
-    Default: t3.large
+    Default: t3.medium            # smallest size that runs Windows + Power BI Desktop comfortably (4 GB)
     Description: Windows instance that runs Power BI Desktop and the on-premises data gateway.
   WindowsAmi:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
