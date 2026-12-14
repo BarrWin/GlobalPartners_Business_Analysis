@@ -116,7 +116,7 @@ pip install -r requirements-dev.txt && pytest -q tests   # PySpark unit tests (n
 | 1 Download and verify data | Done |
 | 2 Initial analysis | Done — `docs/data_profiling_report.md` |
 | 3 Architecture + SME approval | Done — v2.0 approved 2026-12-14 |
-| 4 Pipeline | Code complete; business logic validated on the real data; ready to deploy |
+| 4 Pipeline | Deployed to AWS 2026-12-14: all 8 workflow jobs succeeded; CLV backfill built 10.8M customer-day rows |
 | 5 Metrics | Implemented in gold jobs C and D |
-| 6 Dashboard | Power BI build guide, Athena views, DAX and sample data ready |
+| 6 Dashboard | Athena views live; Power BI build guide, DAX and sample data ready |
 | 7 Submission | This repository + walkthrough video (`docs/walkthrough_video_script.md`) |
