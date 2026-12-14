@@ -40,7 +40,7 @@ Each step starts only when the previous one **SUCCEEDED** (Glue conditional trig
 | `infra/globalpartners-stack.yaml` | CloudFormation: KMS, S3, VPN, RDS, Secrets Manager, Glue jobs + workflow + triggers, Athena, Power BI gateway |
 | `.github/workflows/ci-cd.yml` | GitHub Actions: lint + tests on PRs, deploy on merge |
 | `tests/` | PySpark unit tests (run in CI) |
-| `scripts/` | `init_repo.sh` (Git setup) · `deploy_demo.sh` · `schedule_pause.sh` · `resume_demo.sh` · `teardown_demo.sh` |
+| `scripts/` | `init_repo.sh` (Git setup) · `deploy_demo.sh` · `enable_powerbi_vm.sh` · `schedule_pause.sh` · `resume_demo.sh` · `teardown_demo.sh` |
 | `notebooks/` | `profile_source_data.py` (Steps 1–2) · `validate_pipeline_logic.py` (pandas reference run on the real data) |
 | `dashboard/powerbi/` | Athena views, build guide, DAX measures, sample data |
 | `docs/` | Requirements, data profiling report, architecture diagram, walkthrough script |

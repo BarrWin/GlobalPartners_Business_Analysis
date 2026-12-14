@@ -60,6 +60,10 @@ Parameters:
     Type: String
     Default: "false"
     AllowedValues: ["true", "false"]
+  PowerBiInstanceType:
+    Type: String
+    Default: t3.large
+    Description: Windows instance that runs Power BI Desktop and the on-premises data gateway.
   WindowsAmi:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/ami-windows-latest/Windows_Server-2022-English-Full-Base
@@ -612,6 +616,30 @@ Resources:
               - Effect: Allow
                 Action: [kms:Decrypt, kms:GenerateDataKey*]
                 Resource: !GetAtt DataKey.Arn
+  WindowsAdminSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: WithGateway
+    Properties:
+      Name: !Sub ${ProjectName}/powerbi-windows-admin
+      Description: Administrator password for the Power BI Windows instance (sign in through Fleet Manager)
+      KmsKeyId: !Ref DataKey
+      GenerateSecretString:
+        SecretStringTemplate: '{"username": "Administrator"}'
+        GenerateStringKey: password
+        PasswordLength: 20
+        ExcludeCharacters: '"@/\''`;$&|<>^%'
+  GatewaySecretPolicy:
+    Type: AWS::IAM::Policy
+    Condition: WithGateway
+    Properties:
+      PolicyName: read-admin-secret
+      Roles: [!Ref GatewayRole]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource: !Ref WindowsAdminSecret
   GatewayProfile:
     Type: AWS::IAM::InstanceProfile
     Condition: WithGateway
@@ -626,16 +654,52 @@ Resources:
   PowerBiGateway:
     Type: AWS::EC2::Instance
     Condition: WithGateway
+    DependsOn: GatewaySecretPolicy
     Properties:
       ImageId: !Ref WindowsAmi
-      InstanceType: t3.medium
+      InstanceType: !Ref PowerBiInstanceType
       SubnetId: !Ref GlueSubnetId
       IamInstanceProfile: !Ref GatewayProfile
-      SecurityGroupIds: [!Ref GatewaySecurityGroup]
+      # second group: lets the instance use the VPC endpoints (Glue, Secrets Manager)
+      SecurityGroupIds: [!Ref GatewaySecurityGroup, !Ref GlueSecurityGroup]
       BlockDeviceMappings:
         - DeviceName: /dev/sda1
           Ebs: { VolumeSize: 50, VolumeType: gp3, Encrypted: true, KmsKeyId: !Ref DataKey }
       Tags: [{ Key: Name, Value: !Sub "${ProjectName}-powerbi-gateway" }]
+      UserData:
+        Fn::Base64: !Sub |
+          <powershell>
+          Start-Transcript -Path C:\gp-setup.log
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          $ProgressPreference = 'SilentlyContinue'
+          New-Item -ItemType Directory -Force -Path C:\gp | Out-Null
+
+          # Administrator password from Secrets Manager (sign in through Fleet Manager Remote Desktop)
+          $secret = (Get-SECSecretValue -SecretId '${WindowsAdminSecret}' -Region '${AWS::Region}').SecretString | ConvertFrom-Json
+          net user Administrator $secret.password
+
+          # Visual C++ runtime (required by the Athena ODBC driver)
+          Invoke-WebRequest 'https://aka.ms/vs/17/release/vc_redist.x64.exe' -OutFile C:\gp\vc_redist.x64.exe
+          Start-Process C:\gp\vc_redist.x64.exe -ArgumentList '/install /quiet /norestart' -Wait
+
+          # Amazon Athena ODBC 2.x driver: newest MSI linked from the AWS docs page
+          $page = Invoke-WebRequest 'https://docs.aws.amazon.com/athena/latest/ug/odbc-v2-driver.html' -UseBasicParsing
+          $msi = ([regex]'https://[^"<> ]+windows-amd64\.msi').Match($page.Content).Value
+          Invoke-WebRequest $msi -OutFile C:\gp\athena-odbc.msi
+          Start-Process msiexec.exe -ArgumentList '/i C:\gp\athena-odbc.msi /qn /norestart' -Wait
+
+          # System DSN used by Power BI (instance-profile credentials, Gold database)
+          Add-OdbcDsn -Name 'GlobalPartnersAthena' -DriverName 'Amazon Athena ODBC (x64)' -DsnType System -Platform 64-bit -SetPropertyValue @('AwsRegion=${AWS::Region}', 'Workgroup=${AthenaWorkgroup}', 'Catalog=AwsDataCatalog', 'Schema=gp_gold', 'S3OutputLocation=s3://${AthenaResultsBucket}/results/', 'AuthenticationType=Instance Profile')
+
+          # Power BI Desktop
+          Invoke-WebRequest 'https://download.microsoft.com/download/8/8/0/880BCA75-79DD-466A-927D-1ABF1F5454B0/PBIDesktopSetup_x64.exe' -OutFile C:\gp\PBIDesktopSetup_x64.exe
+          Start-Process C:\gp\PBIDesktopSetup_x64.exe -ArgumentList '-quiet -norestart ACCEPT_EULA=1' -Wait
+
+          # Project files (build guide, Athena views, sample data) on the public desktop
+          Invoke-WebRequest 'https://github.com/BarrWin/globalpartners_business_analysis/archive/refs/heads/main.zip' -OutFile C:\gp\repo.zip
+          Expand-Archive C:\gp\repo.zip -DestinationPath 'C:\Users\Public\Desktop\GlobalPartners' -Force
+          Stop-Transcript
+          </powershell>
 
 Outputs:
   RdsEndpoint:
@@ -655,6 +719,14 @@ Outputs:
     Value: !Ref JobSeedRdsSource
   ClvJobName:
     Value: !Ref JobGoldCustomerDailyClv
+  PowerBiInstanceId:
+    Condition: WithGateway
+    Value: !Ref PowerBiGateway
+    Description: Connect with Systems Manager > Fleet Manager > Remote Desktop
+  PowerBiAdminSecret:
+    Condition: WithGateway
+    Value: !Ref WindowsAdminSecret
+    Description: Secrets Manager secret holding the Administrator password
   VpnConnectionId:
     Condition: WithVpn
     Value: !Ref VpnConnection
