@@ -40,7 +40,7 @@ Each step starts only when the previous one **SUCCEEDED** (Glue conditional trig
 | `infra/globalpartners-stack.yaml` | CloudFormation: KMS, S3, VPN, RDS, Secrets Manager, Glue jobs + workflow + triggers, Athena, Power BI gateway |
 | `.github/workflows/ci-cd.yml` | GitHub Actions: lint + tests on PRs, deploy on merge |
 | `tests/` | PySpark unit tests (run in CI) |
-| `scripts/` | `init_repo.sh` (Git setup) · `deploy_demo.sh` · `teardown_demo.sh` |
+| `scripts/` | `init_repo.sh` (Git setup) · `deploy_demo.sh` · `schedule_pause.sh` · `resume_demo.sh` · `teardown_demo.sh` |
 | `notebooks/` | `profile_source_data.py` (Steps 1–2) · `validate_pipeline_logic.py` (pandas reference run on the real data) |
 | `dashboard/powerbi/` | Athena views, build guide, DAX measures, sample data |
 | `docs/` | Requirements, data profiling report, architecture diagram, walkthrough script |
@@ -69,6 +69,7 @@ cd GlobalPartners_Business_Analysis && bash scripts/deploy_demo.sh
 
 The script creates the artifacts bucket, uploads the code and seed data, deploys the stack in the default VPC, seeds RDS, runs the Glue workflow, backfills the daily CLV history, creates the Athena views and prints row counts.
 Running cost while deployed: RDS (SQL Server Express), the VPN connection (billed hourly even while down), two VPC interface endpoints, and Glue/Athena per use. Remove everything with `bash scripts/teardown_demo.sh`.
+To pause without deleting, `bash scripts/schedule_pause.sh 2026-12-16T23:30:00` stops RDS and the daily schedule at that Eastern time (EventBridge Scheduler); `bash scripts/resume_demo.sh` brings both back. AWS restarts a stopped RDS instance after 7 days.
 
 ## First deployment
 
