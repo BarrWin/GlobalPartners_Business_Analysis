@@ -1,0 +1,12 @@
+data/raw/*
+data/processed/*
+!data/**/.gitkeep
+.env
+*.pem
+__pycache__/
+.venv/
+.DS_Store
+.ipynb_checkpoints/
+infra/parameters.json
+*.zip
+.pytest_cache/

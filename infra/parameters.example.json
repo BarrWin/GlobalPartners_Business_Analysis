@@ -1,0 +1,11 @@
+[
+  "ArtifactsBucketName=globalpartners-artifacts-123456789012",
+  "VpcId=vpc-0123456789abcdef0",
+  "PrivateSubnetIds=subnet-0aaa1111bbbb2222c,subnet-0ddd3333eeee4444f",
+  "GlueSubnetId=subnet-0aaa1111bbbb2222c",
+  "GlueSubnetAz=us-east-1a",
+  "PrivateRouteTableIds=rtb-0123456789abcdef0",
+  "OnPremCidr=10.10.0.0/16",
+  "OnPremPublicIp=203.0.113.10",
+  "CreatePowerBiGateway=true"
+]
