@@ -33,8 +33,9 @@ def init(args):
     sc = SparkContext.getOrCreate()
     glue = GlueContext(sc)
     spark = glue.spark_session
+    # Iceberg extensions are a static setting: Glue applies them at startup from the job's
+    # --conf argument (see infra/). Only runtime-settable options are set here.
     conf = {
-        "spark.sql.extensions": "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
         "spark.sql.catalog.glue_catalog": "org.apache.iceberg.spark.SparkCatalog",
         "spark.sql.catalog.glue_catalog.catalog-impl": "org.apache.iceberg.aws.glue.GlueCatalog",
         "spark.sql.catalog.glue_catalog.io-impl": "org.apache.iceberg.aws.s3.S3FileIO",
@@ -43,7 +44,8 @@ def init(args):
         "spark.sql.sources.partitionOverwriteMode": "dynamic",
     }
     for k, v in conf.items():
-        spark.conf.set(k, v)
+        if spark.conf.get(k, None) is None or k.startswith("spark.sql.s"):
+            spark.conf.set(k, v)
     job = Job(glue)
     job.init(args["JOB_NAME"], args)
     return glue, spark, job
