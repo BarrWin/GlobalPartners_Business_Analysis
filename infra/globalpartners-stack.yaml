@@ -281,6 +281,9 @@ Resources:
               - Effect: Allow
                 Action: [secretsmanager:GetSecretValue, secretsmanager:DescribeSecret]
                 Resource: !Ref RdsSecret
+              - Effect: Allow           # KMS-encrypted Glue logs (security configuration)
+                Action: [logs:AssociateKmsKey, logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws-glue/*
               - Effect: Allow
                 Action: [glue:GetDatabase, glue:GetDatabases, glue:GetTable, glue:GetTables, glue:CreateTable,
                          glue:UpdateTable, glue:DeleteTable, glue:GetPartitions, glue:BatchGetPartition]
