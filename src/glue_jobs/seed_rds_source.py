@@ -64,9 +64,16 @@ execute(base_url, ["IF DB_ID(N'GlobalPartnersDB') IS NULL CREATE DATABASE Global
 execute(db_url, DDL)
 
 seed = args["seed_path"].rstrip("/")
-read = lambda name: spark.read.option("header", True).option("quote", '"').option("escape", '"') \
-                              .csv(f"{seed}/{name}.csv.gz")
-blank = lambda c: F.when(F.trim(F.col(c)) != "", F.col(c))
+
+
+def read(name):
+    return (spark.read.option("header", True).option("quote", '"').option("escape", '"')
+            .csv(f"{seed}/{name}.csv.gz"))
+
+
+def blank(c):
+    return F.when(F.trim(F.col(c)) != "", F.col(c))
+
 
 items = read("order_items").select(
     blank("APP_NAME").alias("app_name"), blank("RESTAURANT_ID").alias("restaurant_id"),

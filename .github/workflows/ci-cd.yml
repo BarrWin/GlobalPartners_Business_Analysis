@@ -31,7 +31,8 @@ jobs:
 
   deploy:
     needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # runs once the repo has the AWS deploy role secret and ARTIFACTS_BUCKET variable
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ARTIFACTS_BUCKET != ''
     runs-on: ubuntu-latest
     environment: production
     steps:
