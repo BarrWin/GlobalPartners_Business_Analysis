@@ -120,4 +120,3 @@ pip install -r requirements-dev.txt && pytest -q tests   # PySpark unit tests (n
 | 4 Pipeline | Deployed to AWS 2026-12-14: all 8 workflow jobs succeeded; CLV backfill built 10.8M customer-day rows |
 | 5 Metrics | Implemented in gold jobs C and D |
 | 6 Dashboard | Done — six Power BI pages (Customer segments, Churn risk, Sales trends, Loyalty impact, Location performance, Pricing and discounts) built on the EC2 gateway against Athena; `.pbix` and PDF in `dashboard/powerbi/` |
-| 7 Submission | This repository + walkthrough video (`docs/walkthrough_video_script.md`) |
