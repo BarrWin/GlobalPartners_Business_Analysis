@@ -43,7 +43,7 @@ Each step starts only when the previous one **SUCCEEDED** (Glue conditional trig
 | `scripts/` | `init_repo.sh` (Git setup) · `deploy_demo.sh` · `enable_powerbi_vm.sh` · `powerbi_vm_setup.sh` · `schedule_pause.sh` · `resume_demo.sh` · `teardown_demo.sh` |
 | `notebooks/` | `profile_source_data.py` (Steps 1–2) · `validate_pipeline_logic.py` (pandas reference run on the real data) |
 | `dashboard/powerbi/` | `globalpartners_dashboards.pbix` (six-page report) · `globalpartners_dashboards.pdf` (export of the six pages) · `globalpartners_theme.json` (blue, green, chalk gray, black) · Athena views · TMDL measures script · build guide · sample data |
-| `docs/` | Requirements, data profiling report, architecture diagram, walkthrough script |
+| `docs/` | Requirements, data profiling report, architecture diagram |
 
 ## Business rules (approved by the SME)
 
