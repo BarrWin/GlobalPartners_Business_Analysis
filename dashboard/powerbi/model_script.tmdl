@@ -1,0 +1,170 @@
+createOrReplace
+
+	table _Measures
+
+		measure 'Net Revenue' = SUM(v_discount_effectiveness[net_revenue])
+			formatString: \$#,0
+			displayFolder: Sales
+
+		measure 'Gross Revenue' = SUM(v_discount_effectiveness[gross_revenue])
+			formatString: \$#,0
+			displayFolder: Sales
+
+		measure 'Orders' = SUM(v_discount_effectiveness[orders])
+			formatString: #,0
+			displayFolder: Sales
+
+		measure 'Avg Order Value' = DIVIDE([Net Revenue], [Orders])
+			formatString: \$#,0.00
+			displayFolder: Sales
+
+		measure 'Revenue YoY %' = VAR prev = CALCULATE([Net Revenue], SAMEPERIODLASTYEAR('Calendar'[Date])) RETURN DIVIDE([Net Revenue] - prev, prev)
+			formatString: 0.0%
+			displayFolder: Sales
+
+		measure 'Category Revenue' = SUM(v_sales_daily[net_revenue])
+			formatString: \$#,0
+			displayFolder: Sales
+
+		measure 'Customers' = COUNTROWS(v_customer_clv_latest)
+			formatString: #,0
+			displayFolder: Customers
+
+		measure 'Avg CLV' = AVERAGE(v_customer_clv_latest[cumulative_revenue])
+			formatString: \$#,0.00
+			displayFolder: Customers
+
+		measure 'Total CLV' = SUM(v_customer_clv_latest[cumulative_revenue])
+			formatString: \$#,0
+			displayFolder: Customers
+
+		measure 'Avg Predicted CLV' = AVERAGE(v_customer_clv_latest[predicted_clv])
+			formatString: \$#,0.00
+			displayFolder: Customers
+
+		measure 'High Tier %' = DIVIDE(CALCULATE([Customers], v_customer_clv_latest[clv_tier] = "High"), [Customers])
+			formatString: 0.0%
+			displayFolder: Customers
+
+		measure 'At-Risk Customers' = CALCULATE([Customers], v_customer_clv_latest[churn_flag] = TRUE())
+			formatString: #,0
+			displayFolder: Churn
+
+		measure 'At-Risk %' = DIVIDE([At-Risk Customers], [Customers])
+			formatString: 0.0%
+			displayFolder: Churn
+
+		measure 'Avg Recency Days' = AVERAGE(v_customer_clv_latest[recency_days])
+			formatString: #,0.0
+			displayFolder: Churn
+
+		measure 'Trend Customers' = SUM(v_clv_segment_trend_monthly[customers])
+			formatString: #,0
+			displayFolder: Trend
+
+		measure 'Trend Avg CLV' = DIVIDE(SUM(v_clv_segment_trend_monthly[total_clv]), [Trend Customers])
+			formatString: \$#,0.00
+			displayFolder: Trend
+
+		measure 'Trend At-Risk' = SUM(v_clv_segment_trend_monthly[at_risk])
+			formatString: #,0
+			displayFolder: Trend
+
+		measure 'Loyalty Avg Monthly Spend' = DIVIDE(SUM(v_loyalty_comparison[net_revenue]), SUM(v_loyalty_comparison[customers]))
+			formatString: \$#,0.00
+			displayFolder: Loyalty
+
+		measure 'Loyalty Repeat Rate' = DIVIDE(SUM(v_loyalty_comparison[repeat_customers]), SUM(v_loyalty_comparison[customers]))
+			formatString: 0.0%
+			displayFolder: Loyalty
+
+		measure 'Loyalty AOV' = DIVIDE(SUM(v_loyalty_comparison[net_revenue]), SUM(v_loyalty_comparison[orders]))
+			formatString: \$#,0.00
+			displayFolder: Loyalty
+
+		measure 'Location Revenue' = SUM(v_location_performance[net_revenue])
+			formatString: \$#,0
+			displayFolder: Locations
+
+		measure 'Location AOV' = DIVIDE([Location Revenue], SUM(v_location_performance[orders]))
+			formatString: \$#,0.00
+			displayFolder: Locations
+
+		measure 'Location Orders per Day' = DIVIDE(SUM(v_location_performance[orders]), SUM(v_location_performance[trading_days]))
+			formatString: #,0.0
+			displayFolder: Locations
+
+		measure 'Location Retention' = DIVIDE(SUM(v_location_performance[returning_customers]), SUM(v_location_performance[customers]))
+			formatString: 0.0%
+			displayFolder: Locations
+
+		measure 'Discount Amount' = SUM(v_discount_effectiveness[discount_amount])
+			formatString: \$#,0
+			displayFolder: Discounts
+
+		measure 'Discounted Orders' = CALCULATE([Orders], v_discount_effectiveness[is_discounted] = TRUE())
+			formatString: #,0
+			displayFolder: Discounts
+
+		measure 'Discount Rate' = DIVIDE([Discount Amount], [Gross Revenue])
+			formatString: 0.0%
+			displayFolder: Discounts
+
+		column Measures
+			dataType: string
+			isHidden
+			isNameInferred
+			sourceColumn: [Measures]
+
+		partition _Measures = calculated
+			mode: import
+			source = ROW("Measures", BLANK())
+
+	table Calendar
+
+		column 'Date'
+			dataType: dateTime
+			formatString: yyyy-mm-dd
+			isNameInferred
+			sourceColumn: [Date]
+
+		column 'Year'
+			dataType: int64
+			isNameInferred
+			sourceColumn: [Year]
+
+		column 'Month'
+			dataType: string
+			isNameInferred
+			sourceColumn: [Month]
+
+		column 'Month Start'
+			dataType: dateTime
+			formatString: mmm yyyy
+			isNameInferred
+			sourceColumn: [Month Start]
+
+		partition Calendar = calculated
+			mode: import
+			source = ADDCOLUMNS(CALENDAR(DATE(2020, 1, 1), DATE(2026, 12, 31)), "Year", YEAR([Date]), "Month", FORMAT([Date], "yyyy-mm"), "Month Start", DATE(YEAR([Date]), MONTH([Date]), 1))
+
+	relationship sales_calendar
+		fromColumn: v_sales_daily.date_key
+		toColumn: Calendar.Date
+
+	relationship discounts_calendar
+		fromColumn: v_discount_effectiveness.date_key
+		toColumn: Calendar.Date
+
+	relationship locations_calendar
+		fromColumn: v_location_performance.month
+		toColumn: Calendar.Date
+
+	relationship loyalty_calendar
+		fromColumn: v_loyalty_comparison.month
+		toColumn: Calendar.Date
+
+	relationship trend_calendar
+		fromColumn: v_clv_segment_trend_monthly.snapshot_date
+		toColumn: Calendar.Date
+

@@ -24,6 +24,10 @@ Six report pages, one per question in the brief. Each page imports one small Ath
 
 ## 2. Model
 
+**Fast path:** load the six `v_*` views, then open **TMDL view**, paste `dashboard/powerbi/model_script.tmdl` and click **Apply**. It creates the `Calendar` table, the five relationships and every measure below in one step.
+
+### Manual path
+
 - Create a `Calendar` table (DAX: `Calendar = CALENDAR(DATE(2020,1,1), DATE(2026,12,31))`, add Year, Month, MonthStart columns) and relate `Calendar[Date]` 1→* to `Sales[date_key]`, `Discounts[date_key]`, `Locations[month]`, `Loyalty[month]` and `CLVTrend[snapshot_date]`.
 - Create a `Location` table: `Location = DISTINCT(UNION(VALUES(Sales[restaurant_id]), VALUES(Locations[restaurant_id])))` and relate it 1→* to Sales, Locations and Discounts on `restaurant_id`.
 - Set `is_loyalty` columns to display as "Member" / "Non-member" (Modeling → column → Data category text via a calculated column: `Loyalty Status = IF([is_loyalty], "Member", "Non-member")`).
