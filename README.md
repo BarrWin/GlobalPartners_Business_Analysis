@@ -42,7 +42,7 @@ Each step starts only when the previous one **SUCCEEDED** (Glue conditional trig
 | `tests/` | PySpark unit tests (run in CI) |
 | `scripts/` | `init_repo.sh` (Git setup) · `deploy_demo.sh` · `enable_powerbi_vm.sh` · `powerbi_vm_setup.sh` · `schedule_pause.sh` · `resume_demo.sh` · `teardown_demo.sh` |
 | `notebooks/` | `profile_source_data.py` (Steps 1–2) · `validate_pipeline_logic.py` (pandas reference run on the real data) |
-| `dashboard/powerbi/` | Athena views, build guide, DAX measures, sample data |
+| `dashboard/powerbi/` | `globalpartners_dashboards.pbix` (six-page report) · `globalpartners_dashboards.pdf` (export of the six pages) · `globalpartners_theme.json` (blue, green, chalk gray, black) · Athena views · TMDL measures script · build guide · sample data |
 | `docs/` | Requirements, data profiling report, architecture diagram, walkthrough script |
 
 ## Business rules (approved by the SME)
@@ -87,7 +87,7 @@ To pause without deleting, `bash scripts/schedule_pause.sh 2026-12-16T23:30:00` 
 4. **VPN:** download the VPN device configuration (VPC console → Site-to-Site VPN connections) and apply it on the on-prem firewall.
 5. **Source and replication (on-prem SQL Server):** run `sql/sqlserver/01` and `02`; create an empty `GlobalPartnersDB` on RDS; put the RDS endpoint (stack output `RdsEndpoint`) in `03` and run it.
 6. **First run with history:** run the Glue workflow once, then run `gold_customer_daily_clv` once with `--mode backfill` to build every daily snapshot. Scheduled runs use `--mode daily`.
-7. **Power BI:** follow `dashboard/powerbi/POWER_BI_BUILD_GUIDE.md`.
+7. **Power BI:** open `dashboard/powerbi/globalpartners_dashboards.pbix` (connects through the `GlobalPartnersAthena` ODBC DSN), or rebuild it with `dashboard/powerbi/POWER_BI_BUILD_GUIDE.md`. A PDF of the six pages is in the same folder.
 
 ## CI/CD
 
@@ -119,5 +119,5 @@ pip install -r requirements-dev.txt && pytest -q tests   # PySpark unit tests (n
 | 3 Architecture + SME approval | Done — v2.0 approved 2026-12-14 |
 | 4 Pipeline | Deployed to AWS 2026-12-14: all 8 workflow jobs succeeded; CLV backfill built 10.8M customer-day rows |
 | 5 Metrics | Implemented in gold jobs C and D |
-| 6 Dashboard | Athena views live; Power BI build guide, DAX and sample data ready |
+| 6 Dashboard | Done — six Power BI pages (Customer segments, Churn risk, Sales trends, Loyalty impact, Location performance, Pricing and discounts) built on the EC2 gateway against Athena; `.pbix` and PDF in `dashboard/powerbi/` |
 | 7 Submission | This repository + walkthrough video (`docs/walkthrough_video_script.md`) |
