@@ -599,9 +599,8 @@ Resources:
             Version: "2012-10-17"
             Statement:
               - Effect: Allow
-                Action: [athena:StartQueryExecution, athena:GetQueryExecution, athena:GetQueryResults,
-                         athena:StopQueryExecution, athena:GetWorkGroup, athena:ListDatabases,
-                         athena:ListTableMetadata, athena:GetTableMetadata, athena:GetDataCatalog]
+                Action: [athena:StartQueryExecution, athena:StopQueryExecution, "athena:Get*",
+                         "athena:List*", "athena:BatchGet*"]    # ODBC driver browses catalogs and workgroups
                 Resource: "*"
               - Effect: Allow
                 Action: [glue:GetDatabase, glue:GetDatabases, glue:GetTable, glue:GetTables, glue:GetPartitions]
