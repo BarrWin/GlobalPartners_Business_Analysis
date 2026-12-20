@@ -82,13 +82,18 @@ done
 [ "${SKIP_SOURCE_LOAD:-0}" = "1" ] || bash scripts/load_source.sh
 
 log "6/7 Run the daily Glue workflow, then the one-time CLV backfill"
+# a paused demo (scripts/schedule_pause.sh) has its start trigger switched off; a workflow run would then do nothing
+aws glue start-trigger --name "${STACK}-1-schedule" >/dev/null 2>&1 || true
 WRUN=$(aws glue start-workflow-run --name "$WORKFLOW" --query RunId --output text)
 while true; do
   read -r WSTATE DONE FAILED TOTAL < <(aws glue get-workflow-run --name "$WORKFLOW" --run-id "$WRUN" \
     --query 'Run.[Status,Statistics.SucceededActions,Statistics.FailedActions,Statistics.TotalActions]' --output text)
   echo "  workflow ${WSTATE}: ${DONE}/${TOTAL} jobs succeeded, ${FAILED} failed"
   [ "$FAILED" != "0" ] && { echo "A job failed - see Glue console > Workflows > ${WORKFLOW}"; exit 1; }
-  [ "$WSTATE" = "COMPLETED" ] && break
+  if [ "$WSTATE" = "COMPLETED" ]; then
+    [ "$TOTAL" != "0" ] || { echo "The workflow ran no jobs - check that trigger ${STACK}-1-schedule is ACTIVATED"; exit 1; }
+    break
+  fi
   sleep 45
 done
 RUN=$(aws glue start-job-run --job-name "$CLV_JOB" --arguments '{"--mode":"backfill"}' --query JobRunId --output text)
