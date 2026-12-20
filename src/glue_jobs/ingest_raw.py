@@ -1,20 +1,21 @@
 """
-Glue job: ingest_bronze
-Reads the three source tables from Amazon RDS for SQL Server over JDBC and
-lands them in S3 Bronze as Parquet, partitioned by ingest_date.
+Glue job: ingest_raw
+Reads the three source tables from the on-prem SQL Server (Amazon RDS for SQL Server
+Express in its own VPC in a neighboring Availability Zone) over JDBC through the
+Site-to-Site VPN, and lands them in S3 Raw as Parquet, partitioned by ingest_date.
 
 - order_items / order_item_options: incremental. Glue job bookmarks remember
   the highest item_row_id / option_row_id read, so each run copies only new rows.
   A failed run does not commit its bookmark, so a re-run reads the same rows again.
 - date_dim: small, read in full every run.
 
-Arguments: --connection_name  --bronze_path  [--ingest_date YYYY-MM-DD]
+Arguments: --connection_name  --raw_path  [--ingest_date YYYY-MM-DD]
 """
 from pyspark.sql import functions as F
 
 from common.gp_io import get_args, init, today_utc
 
-args = get_args(["connection_name", "bronze_path", "warehouse_path"], {"ingest_date": None})
+args = get_args(["connection_name", "raw_path", "warehouse_path"], {"ingest_date": None})
 glue, spark, job = init(args)
 ingest_date = args["ingest_date"] or today_utc()
 
@@ -39,13 +40,13 @@ for table, bookmark_key in TABLES:
     )
     df = dyf.toDF()
     rows = df.count()
-    print(f"[ingest_bronze] {table}: {rows} new rows")
+    print(f"[ingest_raw] {table}: {rows} new rows")
     if rows == 0:
         continue
     (df.withColumn("ingest_date", F.lit(ingest_date))
        .withColumn("ingested_at_utc", F.current_timestamp())
        .write.mode("overwrite" if not bookmark_key else "append")
        .partitionBy("ingest_date")
-       .parquet(f"{args['bronze_path'].rstrip('/')}/{table}/"))
+       .parquet(f"{args['raw_path'].rstrip('/')}/{table}/"))
 
 job.commit()   # commits the bookmarks only when every table succeeded

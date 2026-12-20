@@ -2,17 +2,16 @@
 
 A daily AWS data pipeline that turns restaurant order data into a per-customer, per-day **Customer Lifetime Value (CLV)** history, with RFM segmentation, churn signals, sales trends, loyalty impact, location performance and discount effectiveness, presented in Power BI.
 
-> **Design update v2.1 (pending SME approval):** the on-prem SQL Server becomes Amazon RDS for SQL Server Express in its own VPC in a neighboring Availability Zone, linked to the pipeline VPC by a live Site-to-Site VPN (strongSwan on EC2 as the on-prem VPN device). The Glue job `ingest_raw` reads it over the VPN through JDBC and lands Parquet in S3 Raw (renamed from Bronze). The RDS copy, SQL Server replication and the `seed_rds_source` job are removed; the source loads its CSVs with the RDS S3 integration and `BULK INSERT`. The diagram in `docs/architecture/` shows v2.1; the code and the rest of this README describe the deployed v2.0 until the change is built.
-
 **Constraints met:** SQL Server source · AWS services only · no new licenses (SQL Server Express on RDS) · no Snowflake/dbt · all transformation logic in PySpark · CI/CD through GitHub.
 
 ## Architecture
 
 ```
-On-prem SQL Server ──(transactional replication over Site-to-Site VPN)──► Amazon RDS for SQL Server
+On-prem VPC (neighboring AZ)                                   Pipeline VPC
+ SQL Server (RDS SQL Server Express) ── strongSwan EC2 ══ Site-to-Site VPN (IPsec) ══► virtual private gateway
         │
         ▼  Glue Workflow, scheduled trigger cron(30 15 * * ? *) UTC = 10:30 AM ET
- ① ingest_bronze (Glue, JDBC, job bookmarks) ──► S3 Bronze (Parquet)
+ ① ingest_raw (Glue, JDBC over the VPN, job bookmarks) ──► S3 Raw (Parquet)
  ② silver_order_items │ silver_order_item_options │ silver_dim_date   (parallel)  ──► S3 Silver (Iceberg)
  ③ A gold_dimensions → B gold_facts → C gold_customer_daily_clv + D gold_aggregates ──► S3 Gold (Iceberg)
         │
@@ -34,15 +33,15 @@ Each step starts only when the previous one **SUCCEEDED** (Glue conditional trig
 
 | Path | Contents |
 |---|---|
-| `sql/sqlserver/` | `01` create database and tables · `02` load the CSVs · `03` replication to RDS |
-| `data/seed/` | The three source files (gzip), used by the demo seed job |
+| `sql/sqlserver/` | `01` create database and tables · `02` load the CSVs (RDS S3 integration + `BULK INSERT`) |
+| `data/seed/` | The three source files (gzip), loaded into the source by `scripts/load_source.sh` |
 | `src/common/transforms.py` | All PySpark business logic (testable, no AWS calls) |
 | `src/common/gp_io.py` | Glue arguments, Iceberg catalog setup, table writes |
-| `src/glue_jobs/` | The 8 pipeline jobs + `seed_rds_source` (demo only) |
-| `infra/globalpartners-stack.yaml` | CloudFormation: KMS, S3, VPN, RDS, Secrets Manager, Glue jobs + workflow + triggers, Athena, Power BI gateway |
+| `src/glue_jobs/` | The 8 pipeline jobs |
+| `infra/globalpartners-stack.yaml` | CloudFormation: KMS, S3, on-prem VPC (source SQL Server + strongSwan VPN device), Site-to-Site VPN, Secrets Manager, Glue jobs + workflow + triggers, Athena, Power BI gateway |
 | `.github/workflows/ci-cd.yml` | GitHub Actions: lint + tests on PRs, deploy on merge |
 | `tests/` | PySpark unit tests (run in CI) |
-| `scripts/` | `init_repo.sh` (Git setup) · `deploy_demo.sh` · `enable_powerbi_vm.sh` · `powerbi_vm_setup.sh` · `schedule_pause.sh` · `resume_demo.sh` · `teardown_demo.sh` |
+| `scripts/` | `init_repo.sh` (Git setup) · `deploy_demo.sh` · `load_source.sh` + `source_sql.py` (load the source) · `enable_powerbi_vm.sh` · `powerbi_vm_setup.sh` · `schedule_pause.sh` · `resume_demo.sh` · `teardown_demo.sh` |
 | `notebooks/` | `profile_source_data.py` (Steps 1–2) · `validate_pipeline_logic.py` (pandas reference run on the real data) |
 | `dashboard/powerbi/` | `globalpartners_dashboards.pbix` (six-page report) · `globalpartners_dashboards.pdf` (export of the six pages) · `globalpartners_theme.json` (blue, green, chalk gray, black) · Athena views · TMDL measures script · build guide · sample data |
 | `docs/` | Requirements, data profiling report, architecture diagram |
@@ -62,21 +61,21 @@ Each step starts only when the previous one **SUCCEEDED** (Glue conditional trig
 
 ## Demo deployment (AWS CloudShell, about 45 minutes)
 
-This build is a portfolio demonstration, so the on-prem side uses example settings (on-prem range `10.10.0.0/16`, VPN device `203.0.113.10`). In the live demo the Site-to-Site VPN is created with these example settings but never connects (there is no real on-prem device), and the one-time Glue job `seed_rds_source` loads the three source files (`data/seed/*.csv.gz`) into RDS in place of replication. Everything after RDS runs exactly as designed.
+This build is a portfolio demonstration, so the on-prem network is built in AWS: a VPC (`10.10.0.0/16`) in a neighboring Availability Zone holds the source SQL Server (Amazon RDS for SQL Server Express) and an Ubuntu EC2 instance running strongSwan as the on-prem VPN device. The Site-to-Site VPN between it and the pipeline VPC is live, and Glue reads the source through it. The three source files (`data/seed/*.csv.gz`) are loaded once by `scripts/load_source.sh`: the source pulls them from S3 with the RDS S3 integration and loads them with `BULK INSERT`.
 
 ```bash
 git clone https://github.com/BarrWin/GlobalPartners_Business_Analysis.git
 cd GlobalPartners_Business_Analysis && bash scripts/deploy_demo.sh
 ```
 
-The script creates the artifacts bucket, uploads the code and seed data, deploys the stack in the default VPC, seeds RDS, runs the Glue workflow, backfills the daily CLV history, creates the Athena views and prints row counts.
-Running cost while deployed: RDS (SQL Server Express), the VPN connection (billed hourly even while down), two VPC interface endpoints, and Glue/Athena per use. Remove everything with `bash scripts/teardown_demo.sh`.
-To pause without deleting, `bash scripts/schedule_pause.sh 2026-12-16T23:30:00` stops RDS and the daily schedule at that Eastern time (EventBridge Scheduler); `bash scripts/resume_demo.sh` brings both back. AWS restarts a stopped RDS instance after 7 days.
+The script creates the artifacts bucket, uploads the code, deploys the stack (pipeline in the default VPC, on-prem VPC beside it), waits for the VPN tunnel, loads the source, runs the Glue workflow, backfills the daily CLV history, creates the Athena views and prints row counts.
+Running cost while deployed: the source SQL Server (RDS SQL Server Express), the VPN connection, the strongSwan EC2 instance and its public IP, two VPC interface endpoints, and Glue/Athena per use. Remove everything with `bash scripts/teardown_demo.sh`.
+To pause without deleting, `bash scripts/schedule_pause.sh 2026-12-16T23:30:00` stops the source SQL Server and the daily schedule at that Eastern time (EventBridge Scheduler); `bash scripts/resume_demo.sh` brings both back. AWS restarts a stopped RDS instance after 7 days.
 
 ## First deployment
 
 1. **Artifacts bucket** (once): `aws s3 mb s3://globalpartners-artifacts-<account-id> --region us-east-1`
-2. **Parameters:** copy `infra/parameters.example.json` to `infra/parameters.json` and fill in VPC, subnets, route tables, on-prem CIDR and VPN public IP.
+2. **Parameters:** copy `infra/parameters.example.json` to `infra/parameters.json` and fill in the pipeline VPC and its CIDR, the Glue subnet and AZ, route tables and the on-prem CIDR.
 3. **Upload code and deploy:**
    ```bash
    cd src && zip -r ../common.zip common && cd ..
@@ -86,8 +85,8 @@ To pause without deleting, `bash scripts/schedule_pause.sh 2026-12-16T23:30:00` 
      --template-file infra/globalpartners-stack.yaml \
      --capabilities CAPABILITY_NAMED_IAM --parameter-overrides file://infra/parameters.json
    ```
-4. **VPN:** download the VPN device configuration (VPC console → Site-to-Site VPN connections) and apply it on the on-prem firewall.
-5. **Source and replication (on-prem SQL Server):** run `sql/sqlserver/01` and `02`; create an empty `GlobalPartnersDB` on RDS; put the RDS endpoint (stack output `RdsEndpoint`) in `03` and run it.
+4. **VPN:** the strongSwan host configures its tunnel at boot from the VPN connection; wait until the VPC console shows a tunnel **UP**. With a real on-prem firewall instead, download its configuration from VPC console → Site-to-Site VPN connections.
+5. **Source (on-prem SQL Server):** `bash scripts/load_source.sh` runs `sql/sqlserver/01` and `02` from the VPN host (on a real server, run them with sqlcmd).
 6. **First run with history:** run the Glue workflow once, then run `gold_customer_daily_clv` once with `--mode backfill` to build every daily snapshot. Scheduled runs use `--mode daily`.
 7. **Power BI:** open `dashboard/powerbi/globalpartners_dashboards.pbix` (connects through the `GlobalPartnersAthena` ODBC DSN), or rebuild it with `dashboard/powerbi/POWER_BI_BUILD_GUIDE.md`. A PDF of the six pages is in the same folder.
 
@@ -100,7 +99,7 @@ Repository settings needed: secret `AWS_DEPLOY_ROLE_ARN`, variable `ARTIFACTS_BU
 ## Failure reload
 
 - Every Glue job retries twice before failing; a failure stops the triggers after it.
-- `ingest_bronze` job bookmarks commit only on success, so a re-run reads the same new rows again.
+- `ingest_raw` job bookmarks commit only on success, so a re-run reads the same new rows again.
 - Silver and Gold jobs rebuild or overwrite their partitions, so re-running gives the same result.
 - To reload a failed day: Glue console → Workflows → the failed run → **Resume** (re-runs the failed job and everything after it).
 

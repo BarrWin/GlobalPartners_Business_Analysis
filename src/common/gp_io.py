@@ -2,7 +2,7 @@
 GlobalPartners - Glue job plumbing: arguments, Spark/Glue context, table I/O.
 
 Storage layout (one S3 bucket per layer, KMS-encrypted):
-  Bronze : Parquet files      s3://<bronze>/<table>/ingest_date=YYYY-MM-DD/
+  Raw    : Parquet files      s3://<raw>/<table>/ingest_date=YYYY-MM-DD/
   Silver : Apache Iceberg     glue_catalog.gp_silver.<table>
   Gold   : Apache Iceberg     glue_catalog.gp_gold.<table>
 Iceberg tables are registered in the Glue Data Catalog, so Athena and

@@ -1,13 +1,15 @@
 /* =====================================================================
-   GlobalPartners - source database (on-premises SQL Server, Windows)
-   Step 1 of 3: create the database and the three source tables.
+   GlobalPartners - source database (the on-prem SQL Server)
+   Step 1 of 2: create the database and the three source tables.
 
-   Run in SSMS (or sqlcmd) as a login that can create databases:
+   In this build the on-prem server is Amazon RDS for SQL Server Express in its
+   own VPC in a neighboring Availability Zone. scripts/load_source.sh runs this
+   file from the on-prem VPN host; on a real server use SSMS or sqlcmd:
        sqlcmd -S <server> -E -i 01_create_database_and_tables.sql
 
    Notes
-   - Every table has a primary key: transactional replication to
-     Amazon RDS for SQL Server only publishes tables that have one.
+   - Surrogate keys (item_row_id, option_row_id) only ever grow, so the Glue
+     job ingest_raw uses them as job bookmarks to read only new rows.
    - Source values are stored as delivered. Cleaning (line totals,
      duplicates, test app, categories) happens in the Glue silver jobs,
      so the source stays an exact copy of the business system.
@@ -18,10 +20,6 @@ IF DB_ID(N'GlobalPartnersDB') IS NULL
 GO
 
 USE GlobalPartnersDB;
-GO
-
-/* Transactional replication needs the FULL recovery model. */
-ALTER DATABASE GlobalPartnersDB SET RECOVERY FULL;
 GO
 
 /* ---------------------------------------------------------------------
@@ -53,8 +51,10 @@ CREATE TABLE dbo.order_items (
 );
 GO
 
-CREATE INDEX ix_order_items_order      ON dbo.order_items (order_id, lineitem_id);
-CREATE INDEX ix_order_items_created    ON dbo.order_items (creation_time_utc);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_order_items_order')
+    CREATE INDEX ix_order_items_order   ON dbo.order_items (order_id, lineitem_id);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_order_items_created')
+    CREATE INDEX ix_order_items_created ON dbo.order_items (creation_time_utc);
 GO
 
 /* ---------------------------------------------------------------------
@@ -77,7 +77,8 @@ CREATE TABLE dbo.order_item_options (
 );
 GO
 
-CREATE INDEX ix_order_item_options_line ON dbo.order_item_options (order_id, lineitem_id);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_order_item_options_line')
+    CREATE INDEX ix_order_item_options_line ON dbo.order_item_options (order_id, lineitem_id);
 GO
 
 /* ---------------------------------------------------------------------

@@ -24,7 +24,7 @@ All files are complete and readable. No corrupt rows.
 
 ## Data quality findings and how the pipeline handles them
 
-| # | Finding | Impact | Handling in Glue job 1 (bronze → silver) |
+| # | Finding | Impact | Handling in the silver jobs (raw → silver) |
 |---|---|---|---|
 | 1 | **ITEM_PRICE is the line total, not the unit price.** For 12,234 of 13,634 multi-quantity rows, price ≈ quantity × the item's single-unit price (e.g. 500 × Espresso Double = $1,125). | Revenue would be massively overstated if multiplied by quantity | Line revenue = `ITEM_PRICE`; unit price = `ITEM_PRICE / ITEM_QUANTITY` |
 | 2 | **No negative OPTION_PRICE values** (min = 0). The brief's rule "option_price < 0 = discount" finds 0 discounted orders. | Discount dashboard cannot be built as specified | SME decision (2026-12-01): keep the `option_price < 0` rule; dashboard shows zero discounts until negative prices appear |

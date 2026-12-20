@@ -1,11 +1,12 @@
 /* =====================================================================
    GlobalPartners - source database
-   Step 2 of 3: load the three CSV files into the source tables.
+   Step 2 of 2: load the three CSV files into the source tables.
 
-   1. Copy order_items.csv, order_item_options.csv and date_dim.csv to a
-      folder the SQL Server service account can read, e.g. C:\GlobalPartners\data
-   2. Set @data_dir below, then run:
-         sqlcmd -S <server> -E -d GlobalPartnersDB -i 02_load_source_csvs.sql
+   On Amazon RDS for SQL Server the files come from S3 through the RDS S3
+   integration (rds_download_from_s3 copies them to D:\S3\GlobalPartners\),
+   then BULK INSERT loads them. scripts/load_source.sh sets $(SourceBucket).
+   On a real Windows server, copy the files to a local folder, set @data_dir
+   to it and set @s3_bucket to an empty string.
 
    Requires SQL Server 2017+ (BULK INSERT ... FORMAT = 'CSV' handles
    quoted values such as "Soda, Juices & Kombucha").
@@ -16,8 +17,36 @@ USE GlobalPartnersDB;
 GO
 SET NOCOUNT ON;
 
-DECLARE @data_dir NVARCHAR(400) = N'C:\GlobalPartners\data\';   -- <== change me
+DECLARE @s3_bucket NVARCHAR(200) = N'$(SourceBucket)';
+DECLARE @data_dir  NVARCHAR(400) = N'D:\S3\GlobalPartners\';
 DECLARE @sql NVARCHAR(MAX);
+
+/* ---------- copy the files from S3 to the DB instance (RDS S3 integration) */
+IF @s3_bucket <> N''
+BEGIN
+    DECLARE @f NVARCHAR(100), @arn NVARCHAR(400), @path NVARCHAR(400);
+    DECLARE files CURSOR LOCAL FAST_FORWARD FOR
+        SELECT v FROM (VALUES (N'order_items.csv'), (N'order_item_options.csv'), (N'date_dim.csv')) t(v);
+    OPEN files;
+    FETCH NEXT FROM files INTO @f;
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        SET @arn  = N'arn:aws:s3:::' + @s3_bucket + N'/source/' + @f;
+        SET @path = @data_dir + @f;
+        EXEC msdb.dbo.rds_download_from_s3 @s3_arn_of_file = @arn, @rds_file_path = @path, @overwrite_file = 1;
+        FETCH NEXT FROM files INTO @f;
+    END
+    CLOSE files; DEALLOCATE files;
+
+    /* the downloads run as RDS tasks: wait until none is still queued or running */
+    WHILE EXISTS (SELECT 1 FROM msdb.dbo.rds_fn_task_status(NULL, 0)
+                  WHERE task_type = N'DOWNLOAD_FROM_S3' AND lifecycle IN (N'CREATED', N'IN_PROGRESS'))
+        WAITFOR DELAY '00:00:10';
+    IF EXISTS (SELECT 1 FROM msdb.dbo.rds_fn_task_status(NULL, 0)
+               WHERE task_type = N'DOWNLOAD_FROM_S3' AND lifecycle = N'ERROR'
+                 AND created_at > DATEADD(MINUTE, -30, SYSUTCDATETIME()))
+        THROW 50001, 'rds_download_from_s3 failed - see msdb.dbo.rds_fn_task_status', 1;
+END
 
 /* ---------- staging tables: every column as text, exactly as in the files */
 DROP TABLE IF EXISTS dbo.stg_order_items;

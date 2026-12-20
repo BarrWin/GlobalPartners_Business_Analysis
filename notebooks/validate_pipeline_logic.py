@@ -17,7 +17,7 @@ RAW, OUT = os.path.join(ROOT, "data", "raw"), os.path.join(ROOT, "data", "proces
 os.makedirs(OUT, exist_ok=True)
 TZ, CHURN_DAYS, LOOKBACK, LIFESPAN = "America/New_York", 45, 365, 24.0
 
-# ---------------------------------------------------------------- bronze (as replicated)
+# ---------------------------------------------------------------- raw (as ingested)
 oi = pd.read_csv(f"{RAW}/order_items.csv", dtype=str, keep_default_na=False)
 oi.columns = oi.columns.str.lower()
 oi["item_row_id"] = np.arange(1, len(oi) + 1)
@@ -155,7 +155,7 @@ for name, df in {"fact_order": fo, "fact_customer_clv_monthly": clv, "agg_sales_
 # ---------------------------------------------------------------- checks
 latest = clv[clv.snapshot_date == end]
 checks = {
-    "bronze order_items rows": len(oi), "quarantined line items": len(q_items),
+    "raw order_items rows": len(oi), "quarantined line items": len(q_items),
     "test-app lines removed": int(oi.app_name.str.upper().str.contains("DEVELOPMENT", na=False).sum()),
     "silver order lines": len(it), "silver options (after dedupe/orphans)": len(op),
     "duplicate option rows removed": len(oo) - len(op) - len(q_opts), "orphan options quarantined": len(q_opts),

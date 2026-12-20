@@ -15,12 +15,13 @@ if ! aws iam get-role --role-name "$ROLE" >/dev/null 2>&1; then
   aws iam create-role --role-name "$ROLE" --assume-role-policy-document '{
     "Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"},
     "Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"'"$ACCOUNT"'"}}}]}' >/dev/null
-  aws iam put-role-policy --role-name "$ROLE" --policy-name pause-demo --policy-document '{
-    "Version":"2012-10-17","Statement":[
-      {"Effect":"Allow","Action":"rds:StopDBInstance","Resource":"arn:aws:rds:'"$AWS_DEFAULT_REGION:$ACCOUNT"':db:globalpartners-source"},
-      {"Effect":"Allow","Action":"glue:StopTrigger","Resource":"arn:aws:glue:'"$AWS_DEFAULT_REGION:$ACCOUNT"':trigger/globalpartners-1-schedule"}]}'
   sleep 10   # let IAM propagate
 fi
+aws iam put-role-policy --role-name "$ROLE" --policy-name pause-demo --policy-document '{
+  "Version":"2012-10-17","Statement":[
+    {"Effect":"Allow","Action":"rds:StopDBInstance","Resource":"arn:aws:rds:'"$AWS_DEFAULT_REGION:$ACCOUNT"':db:globalpartners-onprem-sql"},
+    {"Effect":"Allow","Action":"glue:StopTrigger","Resource":"arn:aws:glue:'"$AWS_DEFAULT_REGION:$ACCOUNT"':trigger/globalpartners-1-schedule"}]}'
+
 aws iam put-role-policy --role-name "$ROLE" --policy-name pause-powerbi-vm --policy-document '{
   "Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:StopInstances",
   "Resource":"arn:aws:ec2:'"$AWS_DEFAULT_REGION:$ACCOUNT"':instance/*",
@@ -38,6 +39,6 @@ schedule() {  # name target-arn input-json
   echo "scheduled $1 at ${WHEN} America/New_York"
 }
 schedule globalpartners-pause-glue arn:aws:scheduler:::aws-sdk:glue:stopTrigger '{"Name":"globalpartners-1-schedule"}'
-schedule globalpartners-pause-rds  arn:aws:scheduler:::aws-sdk:rds:stopDBInstance '{"DbInstanceIdentifier":"globalpartners-source"}'
+schedule globalpartners-pause-rds  arn:aws:scheduler:::aws-sdk:rds:stopDBInstance '{"DbInstanceIdentifier":"globalpartners-onprem-sql"}'
 [ -n "$VM" ] && schedule globalpartners-pause-powerbi-vm arn:aws:scheduler:::aws-sdk:ec2:stopInstances "{\"InstanceIds\":[\"$VM\"]}"
 aws scheduler list-schedules --name-prefix globalpartners-pause --query 'Schedules[].[Name,State]' --output text

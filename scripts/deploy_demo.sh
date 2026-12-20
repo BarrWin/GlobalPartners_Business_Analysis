@@ -5,10 +5,11 @@
 #   git clone https://github.com/BarrWin/GlobalPartners_Business_Analysis.git
 #   cd GlobalPartners_Business_Analysis && bash scripts/deploy_demo.sh
 #
-# Uses the default VPC; creates the VPN with example on-prem settings (it never connects)
-# and no Power BI gateway. Source data is loaded by the seed job instead of replication.
-# Steps: artifacts bucket -> upload code + seed data -> CloudFormation stack
-#        -> seed RDS -> run the Glue workflow -> CLV backfill -> Athena views.
+# The pipeline runs in the default VPC. The stack also builds the on-prem side: a VPC in a
+# neighboring Availability Zone with the source SQL Server (RDS for SQL Server Express) and a
+# strongSwan VPN device, joined to the pipeline VPC by a live Site-to-Site VPN.
+# Steps: artifacts bucket -> upload code -> CloudFormation stack -> VPN up -> load the source
+#        (RDS S3 integration + BULK INSERT) -> Glue workflow -> CLV backfill -> Athena views.
 # Safe to re-run. Remove everything with: bash scripts/teardown_demo.sh
 # =====================================================================
 set -euo pipefail
@@ -31,31 +32,32 @@ aws s3api head-bucket --bucket "$ART" 2>/dev/null || {
     '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
 }
 
-log "2/7 Upload Glue code and seed data"
+log "2/7 Upload Glue code"
 rm -f /tmp/common.zip && (cd src && zip -qr /tmp/common.zip common -x "*/__pycache__/*")
 aws s3 cp /tmp/common.zip "s3://${ART}/glue/common.zip"
 aws s3 sync src/glue_jobs "s3://${ART}/glue/jobs/" --exclude "__pycache__/*" --delete
-aws s3 sync data/seed "s3://${ART}/seed/"
 
 log "3/7 Network: default VPC"
 VPC=$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text)
 [ "$VPC" != "None" ] || { echo "No default VPC in ${REGION}. Create one: aws ec2 create-default-vpc"; exit 1; }
-read -r SUB1 AZ1 < <(aws ec2 describe-subnets --filters Name=vpc-id,Values="$VPC" Name=availability-zone,Values="${REGION}a" \
-  --query 'Subnets[0].[SubnetId,AvailabilityZone]' --output text)
-SUB2=$(aws ec2 describe-subnets --filters Name=vpc-id,Values="$VPC" Name=availability-zone,Values="${REGION}b" \
+AZ1=$(aws ec2 describe-availability-zones --query 'AvailabilityZones[0].ZoneName' --output text)   # on-prem uses the next AZs
+SUB1=$(aws ec2 describe-subnets --filters Name=vpc-id,Values="$VPC" Name=availability-zone,Values="$AZ1" \
   --query 'Subnets[0].SubnetId' --output text)
+CIDR=$(aws ec2 describe-vpcs --vpc-ids "$VPC" --query 'Vpcs[0].CidrBlock' --output text)
 RTB=$(aws ec2 describe-route-tables --filters Name=vpc-id,Values="$VPC" Name=association.main,Values=true \
   --query 'RouteTables[0].RouteTableId' --output text)
-echo "VPC=${VPC} subnets=${SUB1},${SUB2} az=${AZ1} route-table=${RTB}"
+echo "VPC=${VPC} (${CIDR}) glue-subnet=${SUB1} az=${AZ1} route-table=${RTB}"
 
-log "4/7 CloudFormation stack '${STACK}' (RDS takes ~15 minutes on first deploy)"
+# v2.0 -> v2.1: the Bronze bucket becomes Raw; CloudFormation can only delete it when empty
+aws s3 rm "s3://globalpartners-bronze-${ACCOUNT}" --recursive >/dev/null 2>&1 || true
+
+log "4/7 CloudFormation stack '${STACK}' (the source SQL Server takes ~20 minutes to create)"
 aws cloudformation deploy --stack-name "$STACK" --template-file infra/globalpartners-stack.yaml \
   --capabilities CAPABILITY_NAMED_IAM --no-fail-on-empty-changeset \
-  --parameter-overrides ArtifactsBucketName="$ART" VpcId="$VPC" PrivateSubnetIds="${SUB1},${SUB2}" \
-    GlueSubnetId="$SUB1" GlueSubnetAz="$AZ1" PrivateRouteTableIds="$RTB" \
-    CreateVpn=true OnPremPublicIp=203.0.113.10 OnPremCidr=10.10.0.0/16 CreatePowerBiGateway=false
+  --parameter-overrides ArtifactsBucketName="$ART" VpcId="$VPC" PipelineVpcCidr="$CIDR" \
+    GlueSubnetId="$SUB1" GlueSubnetAz="$AZ1" PrivateRouteTableIds="$RTB" OnPremCidr=10.10.0.0/16
 out() { aws cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
-WORKFLOW=$(out WorkflowName); SEED_JOB=$(out SeedJobName); CLV_JOB=$(out ClvJobName); WG=$(out AthenaWorkgroup)
+WORKFLOW=$(out WorkflowName); CLV_JOB=$(out ClvJobName); WG=$(out AthenaWorkgroup); VPN=$(out VpnConnectionId)
 
 wait_job() {   # job-name run-id
   local state
@@ -70,11 +72,14 @@ wait_job() {   # job-name run-id
   done
 }
 
-log "5/7 Seed RDS with the source data (stands in for on-prem replication)"
-if [ "${SKIP_SEED:-0}" != "1" ]; then
-  RUN=$(aws glue start-job-run --job-name "$SEED_JOB" --query JobRunId --output text)
-  wait_job "$SEED_JOB" "$RUN"
-fi
+log "5/7 VPN tunnel up, then load the on-prem source (RDS S3 integration + BULK INSERT)"
+for _ in $(seq 1 40); do
+  UP=$(aws ec2 describe-vpn-connections --vpn-connection-ids "$VPN" --query "length(VpnConnections[0].VgwTelemetry[?Status=='UP'])" --output text)
+  [ "$UP" != "0" ] && { echo "  VPN: ${UP} tunnel(s) UP"; break; }
+  echo "  VPN: waiting for the tunnel"; sleep 30
+done
+[ "$UP" != "0" ] || { echo "VPN tunnel did not come up - check the strongSwan host (OnPremVpnHostId) logs"; exit 1; }
+[ "${SKIP_SOURCE_LOAD:-0}" = "1" ] || bash scripts/load_source.sh
 
 log "6/7 Run the daily Glue workflow, then the one-time CLV backfill"
 WRUN=$(aws glue start-workflow-run --name "$WORKFLOW" --query RunId --output text)

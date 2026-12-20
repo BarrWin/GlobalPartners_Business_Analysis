@@ -1,8 +1,9 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >
   GlobalPartners Business Analysis - AWS data pipeline.
-  On-prem SQL Server -> (Site-to-Site VPN, transactional replication) -> Amazon RDS for SQL Server
-  -> Glue ingest (JDBC) -> S3 Bronze -> 3 Glue silver jobs -> 4 Glue gold jobs (Iceberg)
+  On-prem SQL Server (RDS for SQL Server Express in its own VPC, neighboring AZ)
+  -> live Site-to-Site VPN (strongSwan on EC2 as the on-prem VPN device)
+  -> Glue ingest (JDBC) -> S3 Raw -> 3 Glue silver jobs -> 4 Glue gold jobs (Iceberg)
   -> Athena -> Power BI (gateway on EC2). Orchestrated by a Glue Workflow with triggers.
 
 Parameters:
@@ -15,12 +16,13 @@ Parameters:
     Description: Existing bucket holding Glue scripts (created once, see README "First deployment").
   VpcId:
     Type: AWS::EC2::VPC::Id
-  PrivateSubnetIds:
-    Type: List<AWS::EC2::Subnet::Id>
-    Description: Two private subnets in different AZs (RDS needs two).
+  PipelineVpcCidr:
+    Type: String
+    Default: 172.31.0.0/16
+    Description: CIDR of VpcId (the pipeline VPC; 172.31.0.0/16 for a default VPC).
   GlueSubnetId:
     Type: AWS::EC2::Subnet::Id
-    Description: Private subnet the Glue jobs run in (one of the two above).
+    Description: Subnet the Glue jobs run in (first Availability Zone).
   GlueSubnetAz:
     Type: AWS::EC2::AvailabilityZone::Name
     Description: Availability Zone of GlueSubnetId.
@@ -30,16 +32,13 @@ Parameters:
   OnPremCidr:
     Type: String
     Default: 10.10.0.0/16
-    Description: On-premises network range (replication traffic to RDS).
-  OnPremPublicIp:
+    Description: CIDR of the on-prem VPC that holds the source SQL Server and the VPN device.
+  VpnHostInstanceType:
     Type: String
-    Default: 203.0.113.10
-    Description: Public IP of the on-prem VPN device (demo value from the documentation range).
-  CreateVpn:
-    Type: String
-    Default: "false"
-    AllowedValues: ["true", "false"]
-    Description: true for a real on-prem link; false for demo deployments (seed_rds_source loads RDS instead).
+    Default: t3.micro
+  UbuntuAmi:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
   RdsInstanceClass:
     Type: String
     Default: db.t3.small
@@ -70,7 +69,6 @@ Parameters:
 
 Conditions:
   WithGateway: !Equals [!Ref CreatePowerBiGateway, "true"]
-  WithVpn: !Equals [!Ref CreateVpn, "true"]
 
 Resources:
   # ------------------------------------------------------------------ encryption
@@ -99,10 +97,10 @@ Resources:
       TargetKeyId: !Ref DataKey
 
   # ------------------------------------------------------------------ storage
-  BronzeBucket:
+  RawBucket:
     Type: AWS::S3::Bucket
     Properties:
-      BucketName: !Sub ${ProjectName}-bronze-${AWS::AccountId}
+      BucketName: !Sub ${ProjectName}-raw-${AWS::AccountId}
       BucketEncryption:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault: { SSEAlgorithm: aws:kms, KMSMasterKeyID: !Ref DataKey }
@@ -111,7 +109,7 @@ Resources:
         { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
       LifecycleConfiguration:
         Rules:
-          - Id: bronze-to-infrequent-access
+          - Id: raw-to-infrequent-access
             Status: Enabled
             Transitions: [{ StorageClass: STANDARD_IA, TransitionInDays: 90 }]
   LakeBucket:
@@ -151,14 +149,6 @@ Resources:
       FromPort: 0
       ToPort: 65535
       SourceSecurityGroupId: !Ref GlueSecurityGroup
-  RdsSecurityGroup:
-    Type: AWS::EC2::SecurityGroup
-    Properties:
-      GroupDescription: RDS SQL Server - replication from on-prem, reads from Glue
-      VpcId: !Ref VpcId
-      SecurityGroupIngress:
-        - { IpProtocol: tcp, FromPort: 1433, ToPort: 1433, CidrIp: !Ref OnPremCidr }
-        - { IpProtocol: tcp, FromPort: 1433, ToPort: 1433, SourceSecurityGroupId: !Ref GlueSecurityGroup }
   S3Endpoint:
     Type: AWS::EC2::VPCEndpoint
     Properties:
@@ -185,38 +175,192 @@ Resources:
       SubnetIds: [!Ref GlueSubnetId]
       SecurityGroupIds: [!Ref GlueSecurityGroup]
 
-  # Site-to-Site VPN to the on-prem network
+  # ------------------------------------------------------------------ on-prem VPC (neighboring AZ)
+  # Stands in for the on-prem network: the source SQL Server and a strongSwan VPN device.
+  OnPremVpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref OnPremCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{ Key: Name, Value: !Sub "${ProjectName}-onprem" }]
+  OnPremInternetGateway:
+    Type: AWS::EC2::InternetGateway
+  OnPremInternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: { VpcId: !Ref OnPremVpc, InternetGatewayId: !Ref OnPremInternetGateway }
+  OnPremPublicSubnet:          # VPN device (needs a public IP)
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref OnPremVpc
+      CidrBlock: !Select [0, !Cidr [!Ref OnPremCidr, 4, 8]]
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      Tags: [{ Key: Name, Value: !Sub "${ProjectName}-onprem-public" }]
+  OnPremDbSubnetA:             # source SQL Server (second AZ, next to the pipeline's first AZ)
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref OnPremVpc
+      CidrBlock: !Select [1, !Cidr [!Ref OnPremCidr, 4, 8]]
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      Tags: [{ Key: Name, Value: !Sub "${ProjectName}-onprem-db-a" }]
+  OnPremDbSubnetB:             # RDS subnet groups need a second AZ
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref OnPremVpc
+      CidrBlock: !Select [2, !Cidr [!Ref OnPremCidr, 4, 8]]
+      AvailabilityZone: !Select [2, !GetAZs ""]
+      Tags: [{ Key: Name, Value: !Sub "${ProjectName}-onprem-db-b" }]
+  OnPremPublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties: { VpcId: !Ref OnPremVpc }
+  OnPremPublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: OnPremInternetGatewayAttachment
+    Properties: { RouteTableId: !Ref OnPremPublicRouteTable, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref OnPremInternetGateway }
+  OnPremPublicSubnetRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref OnPremPublicSubnet, RouteTableId: !Ref OnPremPublicRouteTable }
+  OnPremDbRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties: { VpcId: !Ref OnPremVpc }
+  OnPremDbToPipelineRoute:     # traffic for the pipeline VPC goes through the VPN device
+    Type: AWS::EC2::Route
+    Properties: { RouteTableId: !Ref OnPremDbRouteTable, DestinationCidrBlock: !Ref PipelineVpcCidr, InstanceId: !Ref VpnHost }
+  OnPremDbSubnetARoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref OnPremDbSubnetA, RouteTableId: !Ref OnPremDbRouteTable }
+  OnPremDbSubnetBRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref OnPremDbSubnetB, RouteTableId: !Ref OnPremDbRouteTable }
+
+  VpnHostSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: On-prem VPN device - IPsec from AWS, forwarded traffic from the on-prem VPC
+      VpcId: !Ref OnPremVpc
+      SecurityGroupIngress:
+        - { IpProtocol: udp, FromPort: 500, ToPort: 500, CidrIp: 0.0.0.0/0 }
+        - { IpProtocol: udp, FromPort: 4500, ToPort: 4500, CidrIp: 0.0.0.0/0 }
+        - { IpProtocol: "50", CidrIp: 0.0.0.0/0 }
+        - { IpProtocol: "-1", CidrIp: !Ref OnPremCidr }
+      SecurityGroupEgress: [{ IpProtocol: "-1", CidrIp: 0.0.0.0/0 }]
+  VpnHostRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{ Effect: Allow, Principal: { Service: ec2.amazonaws.com }, Action: sts:AssumeRole }]
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore]
+      Policies:
+        - PolicyName: vpn-and-source-load
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow           # reads its own tunnel settings (outside IPs, pre-shared key)
+                Action: ec2:DescribeVpnConnections
+                Resource: "*"
+              - Effect: Allow           # SQL scripts for the one-time source load
+                Action: s3:GetObject
+                Resource: !Sub arn:aws:s3:::${ArtifactsBucketName}/sql/*
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref RdsSecret
+              - Effect: Allow
+                Action: kms:Decrypt
+                Resource: !GetAtt DataKey.Arn
+  VpnHostProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: { Roles: [!Ref VpnHostRole] }
+  VpnHostEip:
+    Type: AWS::EC2::EIP
+    Properties: { Domain: vpc }
+  VpnHost:
+    Type: AWS::EC2::Instance
+    DependsOn: OnPremPublicDefaultRoute
+    Properties:
+      ImageId: !Ref UbuntuAmi
+      InstanceType: !Ref VpnHostInstanceType
+      IamInstanceProfile: !Ref VpnHostProfile
+      SourceDestCheck: false          # it forwards traffic between the on-prem VPC and the tunnel
+      SubnetId: !Ref OnPremPublicSubnet
+      SecurityGroupIds: [!Ref VpnHostSecurityGroup]
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs: { VolumeSize: 10, VolumeType: gp3, Encrypted: true, KmsKeyId: !Ref DataKey }
+      Tags: [{ Key: Name, Value: !Sub "${ProjectName}-onprem-vpn" }]
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          # strongSwan IPsec to the AWS Site-to-Site VPN (tunnel 1), plus the tools for the source load.
+          set -euxo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          until apt-get update -y; do sleep 10; done
+          apt-get install -y strongswan strongswan-starter python3-boto3 python3-pip
+          pip3 install --break-system-packages python-tds
+          printf 'net.ipv4.ip_forward=1\nnet.ipv4.conf.all.send_redirects=0\nnet.ipv4.conf.all.accept_redirects=0\n' > /etc/sysctl.d/99-vpn.conf
+          sysctl --system
+          iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1360
+          cat > /opt/vpn_config.py <<'PY'
+          import sys, time, xml.etree.ElementTree as ET
+          import boto3
+          vpn_id, region, eip, left, right = sys.argv[1:]
+          ec2 = boto3.client("ec2", region_name=region)
+          while True:
+              v = ec2.describe_vpn_connections(VpnConnectionIds=[vpn_id])["VpnConnections"][0]
+              if v["State"] == "available" and v.get("CustomerGatewayConfiguration"):
+                  break
+              time.sleep(20)
+          t = ET.fromstring(v["CustomerGatewayConfiguration"]).find("ipsec_tunnel")
+          aws_ip = t.find("vpn_gateway/tunnel_outside_address/ip_address").text
+          psk = t.find("ike/pre_shared_key").text
+          conf = ["config setup", "    uniqueids=no", "conn aws-tunnel-1", "    type=tunnel", "    keyexchange=ikev2",
+                  "    authby=secret", "    left=%defaultroute", "    leftid=" + eip, "    leftsubnet=" + left,
+                  "    right=" + aws_ip, "    rightsubnet=" + right, "    ike=aes128-sha256-modp2048!",
+                  "    esp=aes128-sha256-modp2048!", "    ikelifetime=8h", "    lifetime=1h", "    dpddelay=10s",
+                  "    dpdtimeout=30s", "    dpdaction=restart", "    auto=start"]
+          open("/etc/ipsec.conf", "w").write("\n".join(conf) + "\n")
+          open("/etc/ipsec.secrets", "w").write(eip + " " + aws_ip + ' : PSK "' + psk + '"\n')
+          PY
+          python3 /opt/vpn_config.py ${VpnConnection} ${AWS::Region} ${VpnHostEip} ${OnPremCidr} ${PipelineVpcCidr}
+          chmod 600 /etc/ipsec.secrets
+          systemctl enable strongswan-starter
+          systemctl restart strongswan-starter
+  VpnHostEipAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties: { AllocationId: !GetAtt VpnHostEip.AllocationId, InstanceId: !Ref VpnHost }
+
+  # ------------------------------------------------------------------ Site-to-Site VPN (pipeline VPC side)
   CustomerGateway:
     Type: AWS::EC2::CustomerGateway
-    Condition: WithVpn
-    Properties: { Type: ipsec.1, BgpAsn: 65000, IpAddress: !Ref OnPremPublicIp }
+    Properties:
+      Type: ipsec.1
+      BgpAsn: 65000
+      IpAddress: !Ref VpnHostEip
+      Tags: [{ Key: Name, Value: !Sub "${ProjectName}-onprem-vpn" }]
   VpnGateway:
     Type: AWS::EC2::VPNGateway
-    Condition: WithVpn
     Properties: { Type: ipsec.1 }
   VpnGatewayAttachment:
     Type: AWS::EC2::VPCGatewayAttachment
-    Condition: WithVpn
     Properties: { VpcId: !Ref VpcId, VpnGatewayId: !Ref VpnGateway }
   VpnConnection:
     Type: AWS::EC2::VPNConnection
-    Condition: WithVpn
     Properties:
       Type: ipsec.1
       StaticRoutesOnly: true
       CustomerGatewayId: !Ref CustomerGateway
       VpnGatewayId: !Ref VpnGateway
+      LocalIpv4NetworkCidr: !Ref OnPremCidr        # customer (on-prem) side of the tunnel
+      RemoteIpv4NetworkCidr: !Ref PipelineVpcCidr  # AWS side of the tunnel
   VpnRoute:
     Type: AWS::EC2::VPNConnectionRoute
-    Condition: WithVpn
     Properties: { VpnConnectionId: !Ref VpnConnection, DestinationCidrBlock: !Ref OnPremCidr }
   VpnRoutePropagation:
     Type: AWS::EC2::VPNGatewayRoutePropagation
-    Condition: WithVpn
     DependsOn: VpnGatewayAttachment
     Properties: { RouteTableIds: !Ref PrivateRouteTableIds, VpnGatewayId: !Ref VpnGateway }
 
-  # ------------------------------------------------------------------ RDS (copy of the source)
+  # ------------------------------------------------------------------ source SQL Server (on-prem VPC)
   RdsSecret:
     Type: AWS::SecretsManager::Secret
     Properties:
@@ -227,17 +371,45 @@ Resources:
         GenerateStringKey: password
         PasswordLength: 24
         ExcludeCharacters: '"@/\''`;'
-  RdsSubnetGroup:
+  SourceDbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Source SQL Server - Glue over the VPN, admin scripts from the on-prem VPC
+      VpcId: !Ref OnPremVpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 1433, ToPort: 1433, CidrIp: !Ref PipelineVpcCidr }
+        - { IpProtocol: tcp, FromPort: 1433, ToPort: 1433, CidrIp: !Ref OnPremCidr }
+  SourceDbSubnetGroup:
     Type: AWS::RDS::DBSubnetGroup
     Properties:
-      DBSubnetGroupDescription: !Sub ${ProjectName} RDS subnets
-      SubnetIds: !Ref PrivateSubnetIds
+      DBSubnetGroupDescription: !Sub ${ProjectName} on-prem SQL Server subnets
+      SubnetIds: [!Ref OnPremDbSubnetA, !Ref OnPremDbSubnetB]
+  SourceDbS3Role:              # RDS S3 integration: rds_download_from_s3 reads the source files
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{ Effect: Allow, Principal: { Service: rds.amazonaws.com }, Action: sts:AssumeRole }]
+      Policies:
+        - PolicyName: read-source-files
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:ListAllMyBuckets]
+                Resource: "*"
+              - Effect: Allow
+                Action: [s3:ListBucket, s3:GetBucketACL, s3:GetBucketLocation]
+                Resource: !Sub arn:aws:s3:::${ArtifactsBucketName}
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectAttributes]
+                Resource: !Sub arn:aws:s3:::${ArtifactsBucketName}/source/*
   SourceDb:
     Type: AWS::RDS::DBInstance
     DeletionPolicy: Snapshot
-    UpdateReplacePolicy: Snapshot
+    UpdateReplacePolicy: Delete
     Properties:
-      DBInstanceIdentifier: !Sub ${ProjectName}-source
+      DBInstanceIdentifier: !Sub ${ProjectName}-onprem-sql
       Engine: sqlserver-ex                      # Express: no SQL Server license fee
       LicenseModel: license-included
       DBInstanceClass: !Ref RdsInstanceClass
@@ -247,8 +419,10 @@ Resources:
       KmsKeyId: !Ref DataKey
       MasterUsername: !Sub "{{resolve:secretsmanager:${RdsSecret}:SecretString:username}}"
       MasterUserPassword: !Sub "{{resolve:secretsmanager:${RdsSecret}:SecretString:password}}"
-      DBSubnetGroupName: !Ref RdsSubnetGroup
-      VPCSecurityGroups: [!Ref RdsSecurityGroup]
+      DBSubnetGroupName: !Ref SourceDbSubnetGroup
+      VPCSecurityGroups: [!Ref SourceDbSecurityGroup]
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      AssociatedRoles: [{ FeatureName: S3_INTEGRATION, RoleArn: !GetAtt SourceDbS3Role.Arn }]
       PubliclyAccessible: false
       MultiAZ: false
       BackupRetentionPeriod: 7
@@ -273,8 +447,8 @@ Resources:
               - Effect: Allow
                 Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:ListBucket]
                 Resource:
-                  - !GetAtt BronzeBucket.Arn
-                  - !Sub "${BronzeBucket.Arn}/*"
+                  - !GetAtt RawBucket.Arn
+                  - !Sub "${RawBucket.Arn}/*"
                   - !GetAtt LakeBucket.Arn
                   - !Sub "${LakeBucket.Arn}/*"
                   - !Sub arn:aws:s3:::${ArtifactsBucketName}
@@ -318,10 +492,10 @@ Resources:
     Properties:
       CatalogId: !Ref AWS::AccountId
       ConnectionInput:
-        Name: !Sub ${ProjectName}-rds-sqlserver
+        Name: !Sub ${ProjectName}-onprem-sqlserver
         ConnectionType: JDBC
         ConnectionProperties:
-          # Glue accepts only host, port and databaseName in the URL. Traffic stays inside the VPC;
+          # Glue accepts only host, port and databaseName in the URL. Traffic crosses the IPsec VPN;
           # set JDBC_ENFORCE_SSL to "true" with the RDS CA bundle (CUSTOM_JDBC_CERT) to require TLS.
           JDBC_CONNECTION_URL: !Sub "jdbc:sqlserver://${SourceDb.Endpoint.Address}:1433;databaseName=GlobalPartnersDB"
           SECRET_ID: !Ref RdsSecret
@@ -332,10 +506,10 @@ Resources:
           SecurityGroupIdList: [!Ref GlueSecurityGroup]
 
   # One job per step. Common arguments are repeated per job on purpose (CloudFormation has no loops).
-  JobIngestBronze:
+  JobIngestRaw:
     Type: AWS::Glue::Job
     Properties:
-      Name: !Sub ${ProjectName}-ingest_bronze
+      Name: !Sub ${ProjectName}-ingest_raw
       Role: !GetAtt GlueRole.Arn
       GlueVersion: "5.0"
       WorkerType: !Ref GlueWorkerType
@@ -344,14 +518,14 @@ Resources:
       Timeout: 60
       SecurityConfiguration: !Ref GlueSecurityConfiguration
       Connections: { Connections: [!Ref RdsConnection] }
-      Command: { Name: glueetl, PythonVersion: "3", ScriptLocation: !Sub "s3://${ArtifactsBucketName}/glue/jobs/ingest_bronze.py" }
+      Command: { Name: glueetl, PythonVersion: "3", ScriptLocation: !Sub "s3://${ArtifactsBucketName}/glue/jobs/ingest_raw.py" }
       DefaultArguments:
         --job-bookmark-option: job-bookmark-enable
         --extra-py-files: !Sub s3://${ArtifactsBucketName}/glue/common.zip
         --datalake-formats: iceberg
         --conf: !Sub "spark.sql.extensions=org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions --conf spark.sql.catalog.glue_catalog=org.apache.iceberg.spark.SparkCatalog --conf spark.sql.catalog.glue_catalog.catalog-impl=org.apache.iceberg.aws.glue.GlueCatalog --conf spark.sql.catalog.glue_catalog.io-impl=org.apache.iceberg.aws.s3.S3FileIO --conf spark.sql.catalog.glue_catalog.warehouse=s3://${LakeBucket}/warehouse/"
         --connection_name: !Ref RdsConnection
-        --bronze_path: !Sub s3://${BronzeBucket}/
+        --raw_path: !Sub s3://${RawBucket}/
         --warehouse_path: !Sub s3://${LakeBucket}/warehouse/
   JobSilverOrderItems:
     Type: AWS::Glue::Job
@@ -370,7 +544,7 @@ Resources:
         --extra-py-files: !Sub s3://${ArtifactsBucketName}/glue/common.zip
         --datalake-formats: iceberg
         --conf: !Sub "spark.sql.extensions=org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions --conf spark.sql.catalog.glue_catalog=org.apache.iceberg.spark.SparkCatalog --conf spark.sql.catalog.glue_catalog.catalog-impl=org.apache.iceberg.aws.glue.GlueCatalog --conf spark.sql.catalog.glue_catalog.io-impl=org.apache.iceberg.aws.s3.S3FileIO --conf spark.sql.catalog.glue_catalog.warehouse=s3://${LakeBucket}/warehouse/"
-        --bronze_path: !Sub s3://${BronzeBucket}/
+        --raw_path: !Sub s3://${RawBucket}/
         --warehouse_path: !Sub s3://${LakeBucket}/warehouse/
   JobSilverOrderItemOptions:
     Type: AWS::Glue::Job
@@ -389,7 +563,7 @@ Resources:
         --extra-py-files: !Sub s3://${ArtifactsBucketName}/glue/common.zip
         --datalake-formats: iceberg
         --conf: !Sub "spark.sql.extensions=org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions --conf spark.sql.catalog.glue_catalog=org.apache.iceberg.spark.SparkCatalog --conf spark.sql.catalog.glue_catalog.catalog-impl=org.apache.iceberg.aws.glue.GlueCatalog --conf spark.sql.catalog.glue_catalog.io-impl=org.apache.iceberg.aws.s3.S3FileIO --conf spark.sql.catalog.glue_catalog.warehouse=s3://${LakeBucket}/warehouse/"
-        --bronze_path: !Sub s3://${BronzeBucket}/
+        --raw_path: !Sub s3://${RawBucket}/
         --warehouse_path: !Sub s3://${LakeBucket}/warehouse/
   JobSilverDimDate:
     Type: AWS::Glue::Job
@@ -408,7 +582,7 @@ Resources:
         --extra-py-files: !Sub s3://${ArtifactsBucketName}/glue/common.zip
         --datalake-formats: iceberg
         --conf: !Sub "spark.sql.extensions=org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions --conf spark.sql.catalog.glue_catalog=org.apache.iceberg.spark.SparkCatalog --conf spark.sql.catalog.glue_catalog.catalog-impl=org.apache.iceberg.aws.glue.GlueCatalog --conf spark.sql.catalog.glue_catalog.io-impl=org.apache.iceberg.aws.s3.S3FileIO --conf spark.sql.catalog.glue_catalog.warehouse=s3://${LakeBucket}/warehouse/"
-        --bronze_path: !Sub s3://${BronzeBucket}/
+        --raw_path: !Sub s3://${RawBucket}/
         --warehouse_path: !Sub s3://${LakeBucket}/warehouse/
   JobGoldDimensions:
     Type: AWS::Glue::Job
@@ -485,26 +659,6 @@ Resources:
         --conf: !Sub "spark.sql.extensions=org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions --conf spark.sql.catalog.glue_catalog=org.apache.iceberg.spark.SparkCatalog --conf spark.sql.catalog.glue_catalog.catalog-impl=org.apache.iceberg.aws.glue.GlueCatalog --conf spark.sql.catalog.glue_catalog.io-impl=org.apache.iceberg.aws.s3.S3FileIO --conf spark.sql.catalog.glue_catalog.warehouse=s3://${LakeBucket}/warehouse/"
         --warehouse_path: !Sub s3://${LakeBucket}/warehouse/
 
-  JobSeedRdsSource:         # demo only: stands in for on-prem replication
-    Type: AWS::Glue::Job
-    Properties:
-      Name: !Sub ${ProjectName}-seed_rds_source
-      Role: !GetAtt GlueRole.Arn
-      GlueVersion: "5.0"
-      WorkerType: !Ref GlueWorkerType
-      NumberOfWorkers: !Ref GlueWorkers
-      MaxRetries: 0
-      Timeout: 60
-      SecurityConfiguration: !Ref GlueSecurityConfiguration
-      Connections: { Connections: [!Ref RdsConnection] }
-      Command: { Name: glueetl, PythonVersion: "3", ScriptLocation: !Sub "s3://${ArtifactsBucketName}/glue/jobs/seed_rds_source.py" }
-      DefaultArguments:
-        --job-bookmark-option: job-bookmark-disable
-        --extra-py-files: !Sub s3://${ArtifactsBucketName}/glue/common.zip
-        --connection_name: !Ref RdsConnection
-        --seed_path: !Sub s3://${ArtifactsBucketName}/seed/
-        --warehouse_path: !Sub s3://${LakeBucket}/warehouse/
-
   # ------------------------------------------------------------------ Glue Workflow + triggers
   DailyWorkflow:
     Type: AWS::Glue::Workflow
@@ -520,7 +674,7 @@ Resources:
       Type: SCHEDULED
       Schedule: !Ref ScheduleCronUtc
       StartOnCreation: true
-      Actions: [{ JobName: !Ref JobIngestBronze }]
+      Actions: [{ JobName: !Ref JobIngestRaw }]
   TriggerSilver:
     Type: AWS::Glue::Trigger
     Properties:
@@ -529,7 +683,7 @@ Resources:
       Type: CONDITIONAL
       StartOnCreation: true
       Predicate:
-        Conditions: [{ LogicalOperator: EQUALS, JobName: !Ref JobIngestBronze, State: SUCCEEDED }]
+        Conditions: [{ LogicalOperator: EQUALS, JobName: !Ref JobIngestRaw, State: SUCCEEDED }]
       Actions:
         - { JobName: !Ref JobSilverOrderItems }
         - { JobName: !Ref JobSilverOrderItemOptions }
@@ -685,21 +839,24 @@ Resources:
           </powershell>
 
 Outputs:
-  RdsEndpoint:
+  SourceDbEndpoint:
     Value: !GetAtt SourceDb.Endpoint.Address
-    Description: Use as the replication subscriber in sql/sqlserver/03_replication_to_rds.sql
-  RdsSecretArn:
+    Description: On-prem SQL Server (RDS for SQL Server Express in the on-prem VPC)
+  SourceDbSecretArn:
     Value: !Ref RdsSecret
-  BronzeBucket:
-    Value: !Ref BronzeBucket
+  OnPremVpnHostId:
+    Value: !Ref VpnHost
+    Description: strongSwan VPN device; scripts/load_source.sh runs the SQL scripts from it through SSM
+  VpnConnectionId:
+    Value: !Ref VpnConnection
+  RawBucket:
+    Value: !Ref RawBucket
   LakeBucket:
     Value: !Ref LakeBucket
   AthenaWorkgroup:
     Value: !Ref AthenaWorkgroup
   WorkflowName:
     Value: !Ref DailyWorkflow
-  SeedJobName:
-    Value: !Ref JobSeedRdsSource
   ClvJobName:
     Value: !Ref JobGoldCustomerDailyClv
   PowerBiInstanceId:
@@ -710,7 +867,3 @@ Outputs:
     Condition: WithGateway
     Value: !Ref WindowsAdminSecret
     Description: Secrets Manager secret holding the Administrator password
-  VpnConnectionId:
-    Condition: WithVpn
-    Value: !Ref VpnConnection
-    Description: Download the device configuration from the VPC console for the on-prem firewall

@@ -33,9 +33,9 @@ def clean_category(col):
     return F.when((c.isNull()) | (c == ""), F.lit("Uncategorized")).otherwise(c)
 
 
-def silver_order_items(bronze: DataFrame):
-    """Return (clean, quarantine) DataFrames from bronze order_items."""
-    df = bronze.select([F.col(c).alias(c.lower()) for c in bronze.columns])
+def silver_order_items(raw: DataFrame):
+    """Return (clean, quarantine) DataFrames from raw order_items."""
+    df = raw.select([F.col(c).alias(c.lower()) for c in raw.columns])
 
     bad = (F.col("lineitem_id").isNull() | F.col("order_id").isNull()
            | F.col("creation_time_utc").isNull())
@@ -45,7 +45,7 @@ def silver_order_items(bronze: DataFrame):
     df = df.filter(~bad)
     df = df.filter(~F.upper(F.col("app_name")).contains("DEVELOPMENT"))     # test orders
 
-    # one row per line item (keep the newest replicated row)
+    # one row per line item (keep the newest ingested row)
     w = Window.partitionBy("lineitem_id").orderBy(F.col("item_row_id").desc())
     df = df.withColumn("_rn", F.row_number().over(w)).filter("_rn = 1").drop("_rn")
 
@@ -81,17 +81,17 @@ def silver_order_items(bronze: DataFrame):
 # --------------------------------------------------------------------------- #
 # Silver: order_item_options
 # --------------------------------------------------------------------------- #
-def silver_order_item_options(bronze_options: DataFrame, bronze_items: DataFrame):
+def silver_order_item_options(raw_options: DataFrame, raw_items: DataFrame):
     """Return (clean, quarantine). Orphans = no matching line item in the source."""
-    df = bronze_options.select([F.col(c).alias(c.lower()) for c in bronze_options.columns])
+    df = raw_options.select([F.col(c).alias(c.lower()) for c in raw_options.columns])
     keys = ["order_id", "lineitem_id", "option_group_name", "option_name",
             "option_price", "option_quantity"]
 
-    # exact duplicates: keep the first replicated row
+    # exact duplicates: keep the first ingested row
     w = Window.partitionBy(*keys).orderBy("option_row_id")
     df = df.withColumn("_rn", F.row_number().over(w)).filter("_rn = 1").drop("_rn")
 
-    items = (bronze_items.select([F.col(c).alias(c.lower()) for c in bronze_items.columns])
+    items = (raw_items.select([F.col(c).alias(c.lower()) for c in raw_items.columns])
              .select("order_id", "lineitem_id").dropna().dropDuplicates())
     joined = df.join(items.withColumn("_has_item", F.lit(True)), ["order_id", "lineitem_id"], "left")
 
