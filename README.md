@@ -2,6 +2,8 @@
 
 A daily AWS data pipeline that turns restaurant order data into a per-customer, per-day **Customer Lifetime Value (CLV)** history, with RFM segmentation, churn signals, sales trends, loyalty impact, location performance and discount effectiveness, presented in Power BI.
 
+> **Design update v2.1 (pending SME approval):** the on-prem SQL Server becomes Amazon RDS for SQL Server Express in its own VPC in a neighboring Availability Zone, linked to the pipeline VPC by a live Site-to-Site VPN (strongSwan on EC2 as the on-prem VPN device). The Glue job `ingest_raw` reads it over the VPN through JDBC and lands Parquet in S3 Raw (renamed from Bronze). The RDS copy, SQL Server replication and the `seed_rds_source` job are removed; the source loads its CSVs with the RDS S3 integration and `BULK INSERT`. The diagram in `docs/architecture/` shows v2.1; the code and the rest of this README describe the deployed v2.0 until the change is built.
+
 **Constraints met:** SQL Server source · AWS services only · no new licenses (SQL Server Express on RDS) · no Snowflake/dbt · all transformation logic in PySpark · CI/CD through GitHub.
 
 ## Architecture

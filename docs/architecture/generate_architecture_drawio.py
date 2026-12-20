@@ -74,27 +74,27 @@ class Page:
 # ---------------------------------------------------------------- Page 1: architecture
 p = Page("1 - Pipeline Architecture", "arch")
 p.text(40, 10, 1500, 30, "GlobalPartners Business Analysis — AWS Data Pipeline Architecture", 18, 1)
-p.text(40, 38, 1500, 20, "SQL Server (on-prem) → Amazon RDS SQL Server → Glue PySpark (ingest → silver → gold) → S3 → Athena → Power BI", 11, 2, color="#555555")
+p.text(40, 38, 1500, 20, "On-prem SQL Server (RDS Express, neighboring AZ) → Site-to-Site VPN → Glue PySpark (ingest → silver → gold) → S3 → Athena → Power BI", 11, 2, color="#555555")
 
 # On-prem
-p.group(40, 80, 200, 300, "On-Premises (Windows)", "group_corporate_data_center", "#5A6B86")
-sql = p.icon(110, 140, "SQL Server", "database", "database", 60)
-p.note(55, 240, 170, 120, "<b>Source tables</b><br>• order_items<br>• order_item_options<br>• date_dim", "#FFFFFF", "#5A6B86", 11)
+p.group(40, 80, 200, 420, "On-Prem VPC<br>(neighboring AZ)", "group_corporate_data_center", "#5A6B86")
+sql = p.icon(110, 130, "RDS SQL Server<br>Express (source)", "rds", "database", 60)
+swan = p.icon(115, 250, "strongSwan EC2<br>VPN device", "ec2", "compute", 50)
+p.note(55, 360, 170, 120, "<b>Source tables</b><br>• order_items<br>• order_item_options<br>• date_dim<br>loaded from S3 via BULK INSERT", "#FFFFFF", "#5A6B86", 10)
 
-vpn = p.icon(275, 145, "Site-to-Site<br>VPN", "site_to_site_vpn", "network", 50)
+vpn = p.icon(275, 255, "Site-to-Site<br>VPN (live)", "site_to_site_vpn", "network", 50)
 
 # AWS
 p.group(360, 80, 1180, 750, "AWS Cloud", "group_aws_cloud_alt", "#232F3E")
-rds = p.icon(400, 140, "Amazon RDS<br>SQL Server<br>(copy of source)", "rds", "database")
 
 p.group(530, 110, 760, 150, "Amazon S3 Data Lake", "group_region", "#7AA116", 1)
-b = p.icon(570, 145, "Bronze<br>raw", "simple_storage_service", "storage")
+b = p.icon(570, 145, "Raw<br>as read from source", "simple_storage_service", "storage")
 s1 = p.icon(830, 145, "Silver<br>cleaned", "simple_storage_service", "storage")
 gld = p.icon(1090, 145, "Gold<br>star schema + CLV", "simple_storage_service", "storage")
 
-g0 = p.icon(440, 320, "Glue job (PySpark)<br>ingest_bronze (JDBC)", "glue", "analytics", right=True)
+g0 = p.icon(440, 320, "Glue job (PySpark)<br>ingest_raw (JDBC over VPN)", "glue", "analytics", right=True)
 
-sg = p.group(650, 285, 230, 215, "Glue jobs: bronze → silver<br>(run in parallel)", stroke="#8C4FFF", dashed=1)
+sg = p.group(650, 285, 230, 215, "Glue jobs: raw → silver<br>(run in parallel)", stroke="#8C4FFF", dashed=1)
 p.icon(665, 330, "silver_order_items<br>clean, dedupe, revenue", "glue", "analytics", 40, right=True)
 p.icon(665, 390, "silver_order_item_options<br>dedupe, quarantine orphans", "glue", "analytics", 40, right=True)
 p.icon(665, 450, "silver_dim_date<br>calendar 2020–2026", "glue", "analytics", 40, right=True)
@@ -109,9 +109,9 @@ cat = p.icon(1330, 320, "Glue<br>Data Catalog", "glue_data_catalog", "analytics"
 ath = p.icon(1330, 145, "Amazon Athena", "athena", "analytics")
 gw = p.icon(1460, 145, "Power BI gateway<br>(EC2)", "ec2", "compute", 50)
 
-p.edge(sql, vpn, "")
-p.edge(vpn, rds, "SQL Server<br>replication")
-p.edge(rds, g0, "JDBC", extra="exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
+p.edge(sql, swan, "port 1433", extra="exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
+p.edge(swan, vpn, "IPsec")
+p.edge(vpn, g0, "JDBC", extra="exitX=1;exitY=0.5;entryX=0;entryY=0.5;")
 p.edge(g0, b, "parquet", extra="exitX=1;exitY=0;entryX=0.5;entryY=1;")
 p.edge(b, sg, "", extra="exitX=1;exitY=0.5;entryX=0.4;entryY=0;")
 p.edge(sg, s1, "", extra="exitX=0.9;exitY=0;entryX=0.5;entryY=1;")
@@ -131,14 +131,14 @@ p.edge(g0, sg, "② on SUCCEEDED", "#E7157B", 1, "exitX=0.5;exitY=1;entryX=0;ent
 p.edge(sg, gg, "③ when ALL 3 succeeded", "#E7157B", 1, "exitX=0.5;exitY=1;entryX=0.5;entryY=1;")
 p.note(560, 620, 420, 60, "<b>Glue Workflow</b>: one scheduled trigger starts ingest; conditional triggers (on SUCCEEDED, AND across parallel jobs) start each next step. Gold: A → B, then C and D in parallel.", "#FCE4EC", "#E7157B", 10)
 kms = p.icon(1180, 620, "KMS<br>encryption", "key_management_service", "security", 50)
-sm = p.icon(1320, 620, "Secrets Manager<br>RDS credentials", "secrets_manager", "security", 50)
+sm = p.icon(1320, 620, "Secrets Manager<br>source DB credentials", "secrets_manager", "security", 50)
 
 # CI/CD
 p.group(40, 700, 300, 130, "CI/CD", stroke="#24292E", dashed=1)
 gh = p.box(60, 735, 100, 50, "<b>GitHub</b><br>repo (code, SQL, .pbip)", "rounded=1;whiteSpace=wrap;html=1;fillColor=#24292E;fontColor=#ffffff;strokeColor=none;fontSize=10;")
 gha = p.box(200, 735, 120, 50, "<b>GitHub Actions</b><br>lint + PySpark tests", "rounded=1;whiteSpace=wrap;html=1;fillColor=#F3E5F5;strokeColor=#C925D1;fontSize=10;")
 p.edge(gh, gha, "push / PR")
-cfn = p.icon(420, 745, "CloudFormation<br>deploys RDS, Glue jobs,<br>Glue workflow + triggers", "cloudformation", "mgmt", 50, right=True)
+cfn = p.icon(420, 745, "CloudFormation<br>deploys VPCs, VPN, source RDS,<br>Glue jobs, workflow + triggers", "cloudformation", "mgmt", 50, right=True)
 p.edge(gha, cfn, "deploy on merge<br>(OIDC role)", "#C925D1")
 
 page1 = p.xml(1700, 860)
